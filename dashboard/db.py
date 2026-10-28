@@ -24,5 +24,5 @@ def year_filter(df: pd.DataFrame, key: str) -> pd.DataFrame:
     if df.empty or "year" not in df:
         return df
     years = sorted(df["year"].unique())
-    chosen = st.sidebar.multiselect("År", years, default=years[-3:], key=key)
+    chosen = st.sidebar.multiselect("Year", years, default=years[-3:], key=key)
     return df[df["year"].isin(chosen)] if chosen else df

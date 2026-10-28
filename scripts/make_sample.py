@@ -1,7 +1,8 @@
 """Generates a small fake CSV with the same columns as IBM TabFormer,
 so the whole pipeline can be tested before downloading the real 2+ GB file.
 
-Usage: python scripts/make_sample.py 50000   -> data/transactions.csv
+Usage: python3 scripts/make_sample.py 50000   -> data/sample_transactions.csv
+(Uses its own file name so the real data/transactions.csv is never overwritten.)
 """
 import csv
 import random
@@ -9,7 +10,7 @@ import sys
 from pathlib import Path
 
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 50_000
-OUT = Path(__file__).resolve().parent.parent / "data" / "transactions.csv"
+OUT = Path(__file__).resolve().parent.parent / "data" / "sample_transactions.csv"
 random.seed(42)
 
 STATES = ["CA", "TX", "NY", "FL", "WA", "IL", "OH", "GA"]
