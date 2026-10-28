@@ -82,7 +82,9 @@ so an analyst can review them first.
 co4033-bank-bi-system/
 ├── docker-compose.yml       HDFS, Spark, MongoDB and dashboard
 ├── data/                    dataset goes here (not in Git)
-├── docs/images/             architecture diagrams and dashboard mockup
+├── docs/
+│   ├── TASKS.md             tasks, checklists and data contract
+│   └── images/              architecture diagrams and dashboard mockup
 ├── jobs/                    Spark jobs, run in order
 │   ├── common.py            shared paths and Spark/Mongo helpers
 │   ├── 01_preprocess.py     CSV -> clean Parquet
@@ -145,14 +147,11 @@ Run a single step again: `./scripts/run_pipeline.sh 03_segmentation.py`
 - If the laptop struggles, raise `SPARK_WORKER_MEMORY` in `docker-compose.yml` or filter to a few years in `01_preprocess.py`.
 - `04_fraud_model.py` trains on years before 2018 and tests on 2018+ so no future data leaks into training.
 
-## Suggested ownership
+## Tasks
 
-| Member | Pipeline part | Dashboard page |
-|---|---|---|
-| 1 | Docker, HDFS, ingestion, MongoDB setup | Overview |
-| 2 | Preprocessing, features | Geography |
-| 3 | Descriptive aggregates, K-means segmentation | Segments |
-| 4 | Fraud model | Fraud |
+Who does what, checklists and the **data contract** (column and MongoDB
+collection names that all parts must use) are in [docs/TASKS.md](docs/TASKS.md).
+Read it before you start coding.
 
 ## How we work
 
