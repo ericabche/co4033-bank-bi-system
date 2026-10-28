@@ -1,0 +1,79 @@
+services:
+  # ---------- Storage: HDFS (raw layer) ----------
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    environment:
+      - CLUSTER_NAME=bank-bi
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+      - HDFS_CONF_dfs_replication=1
+      - HDFS_CONF_dfs_permissions_enabled=false
+    ports:
+      - "9870:9870"   # HDFS web UI
+      - "9000:9000"
+    volumes:
+      - namenode:/hadoop/dfs/name
+      - ./data:/data  # local CSV files are visible inside the container
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode
+    environment:
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+      - SERVICE_PRECONDITION=namenode:9870
+    volumes:
+      - datanode:/hadoop/dfs/data
+    depends_on:
+      - namenode
+
+  # ---------- Processing: Spark ----------
+  spark-master:
+    image: apache/spark:3.5.1-python3
+    container_name: spark-master
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+    environment:
+      - SPARK_NO_DAEMONIZE=true
+    ports:
+      - "8080:8080"   # Spark master UI
+      - "7077:7077"
+    volumes:
+      - ./jobs:/opt/jobs
+
+  spark-worker:
+    image: apache/spark:3.5.1-python3
+    container_name: spark-worker
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    environment:
+      - SPARK_NO_DAEMONIZE=true
+      - SPARK_WORKER_MEMORY=4g
+      - SPARK_WORKER_CORES=2
+    volumes:
+      - ./jobs:/opt/jobs
+    depends_on:
+      - spark-master
+
+  # ---------- Serving store: MongoDB ----------
+  mongo:
+    image: mongo:7
+    container_name: mongo
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo:/data/db
+
+  # ---------- BI: Streamlit dashboard ----------
+  dashboard:
+    build: ./dashboard
+    container_name: dashboard
+    environment:
+      - MONGO_URI=mongodb://mongo:27017
+      - MONGO_DB=bank_bi
+    ports:
+      - "8501:8501"
+    depends_on:
+      - mongo
+
+volumes:
+  namenode:
+  datanode:
+  mongo:
