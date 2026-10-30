@@ -70,8 +70,11 @@ services:
     environment:
       - MONGO_URI=mongodb://mongo:27017
       - MONGO_DB=bank_bi
+      - STREAMLIT_SERVER_RUN_ON_SAVE=true   # reload the page when a file is saved
     ports:
       - "8501:8501"
+    volumes:
+      - ./dashboard:/app   # live code: edits show without rebuilding the image
     depends_on:
       - mongo
 
