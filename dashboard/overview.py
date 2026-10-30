@@ -1,8 +1,238 @@
-"""Page: Overview – owner: Person 1
-KPI cards, monthly trends and channel mix.
-Reads from MongoDB collections: kpi_monthly, kpi_channel
+"""Page: Overview – owner: Erica (Task 0)
+KPI cards, monthly trends and channel mix for the selected years.
+Reads from MongoDB collections: kpi_monthly, kpi_channel (see docs/TASKS.md)
+
+Layout of the page (top to bottom):
+  1. Key figures   – four KPI cards, compared with the period before
+  2. Monthly trend – line chart with a measure selector and a 3-month average
+  3. Payment channels – share of transactions and fraud rate per channel
+  4. Monthly figures – table with CSV download
 """
+import pandas as pd
+import plotly.express as px          # quick charts from a DataFrame
+import plotly.graph_objects as go    # charts built step by step
 import streamlit as st
 
+# Shared helpers for all pages (dashboard/db.py):
+#   load(collection)      -> MongoDB collection as a pandas DataFrame
+#   year_filter(df, key)  -> adds a year selector to the sidebar and filters df
+from db import load, year_filter
+
+# Browser tab title and icon. "wide" uses the full width of the screen.
+st.set_page_config(page_title="Bank BI – Overview", page_icon=":bank:", layout="wide")
+
+# ---------------------------------------------------------------- settings
+# Each channel always has the same colour on every chart, so Chip is blue
+# everywhere even if a filter removes one of the other channels.
+# The three colours are tested to be easy to tell apart, also for colour-blind readers.
+CHANNEL_COLORS = {"Chip": "#2a78d6", "Swipe": "#eb6834", "Online": "#1baf7a"}
+CHANNEL_ORDER = ["Chip", "Swipe", "Online"]   # fixed order in legends and bars
+LINE_COLOR = "#2a78d6"                        # colour of the monthly trend line
+
+# Measures the user can pick for the trend chart.
+#   label shown in the app: (column in kpi_monthly, how to combine, display format)
+# The format string is used in the "Highest month" sentence under the chart.
+METRICS = {
+    "Total volume (USD)": ("total_amount", "sum", "${:,.0f}"),
+    "Transactions": ("n_transactions", "sum", "{:,.0f}"),
+    "Active users": ("active_users", "mean", "{:,.0f}"),
+    "Average amount (USD)": ("avg_amount", "mean", "${:,.2f}"),
+    "Fraud rate": ("fraud_rate", "mean", "{:.3%}"),
+}
+
+
+# ---------------------------------------------------------------- helpers
+def year_summary(df: pd.DataFrame) -> dict:
+    """KPIs for a set of months.
+
+    Average amount and fraud rate are calculated from the totals
+    (total amount / transactions), not as the mean of the monthly values.
+    That way a busy month counts more than a quiet month.
+    The "if n else 0" parts avoid dividing by zero when df is empty.
+    """
+    n = df.n_transactions.sum()
+    return {
+        "n": n,
+        "amount": df.total_amount.sum(),
+        "avg": df.total_amount.sum() / n if n else 0,
+        "fraud_rate": df.n_fraud.sum() / n if n else 0,
+    }
+
+
+def pct_change(new: float, old: float) -> str | None:
+    """Change in percent as text, e.g. "+8.0%". None if there is nothing to compare with."""
+    return f"{(new - old) / old:+.1%}" if old else None
+
+
+def style(fig: go.Figure, height: int = 340) -> go.Figure:
+    """Common look for all charts on the page: same height, small margins,
+    legend above the chart, no axis titles and light grid lines."""
+    fig.update_layout(
+        height=height, margin=dict(l=8, r=8, t=8, b=8),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0, title=None),
+        hovermode="x unified",   # one tooltip for all lines at the same date
+        barcornerradius=4,       # slightly rounded bars
+    )
+    fig.update_xaxes(showgrid=False, title=None)
+    fig.update_yaxes(title=None, gridwidth=0.5)
+    return fig
+
+
+# ---------------------------------------------------------------- header
 st.title("Overview")
-st.info("Coming soon")
+st.caption("Card transaction activity, fraud and payment channels over time.")
+
+# One row per year and month, made by jobs/02_descriptive.py.
+# If the collection is empty, load() shows a warning and we stop the page here.
+monthly_all = load("kpi_monthly")
+if monthly_all.empty:
+    st.stop()
+
+monthly_all = monthly_all.sort_values(["year", "month"])
+# Year selector in the sidebar. monthly = only the selected years,
+# monthly_all = every year (needed to find the period before).
+monthly = year_filter(monthly_all, key="overview_years")
+years = sorted(monthly.year.unique())
+
+st.sidebar.caption(f"Showing {years[0]}–{years[-1]}" if len(years) > 1 else f"Showing {years[0]}")
+
+# ---------------------------------------------------------------- KPI cards
+# Compare the selected period with the same number of years just before it.
+# Example: selected 2017–2019 (3 years) -> compared with 2014–2016.
+first, last = years[0], years[-1]
+span = last - first + 1
+prev_first, prev_last = first - span, first - 1
+prev_rows = monthly_all[monthly_all.year.between(prev_first, prev_last)]
+selected = year_summary(monthly)
+# Only compare if every year of the earlier period exists in the data,
+# otherwise the change would be misleading.
+previous = year_summary(prev_rows) if prev_rows.year.nunique() == span else None
+
+
+def delta(key: str) -> str | None:
+    """Change for one KPI, shown as the small green/red arrow under the number."""
+    return pct_change(selected[key], previous[key]) if previous else None
+
+
+period = f"{first}–{last}" if span > 1 else str(first)
+prev_period = f"{prev_first}–{prev_last}" if span > 1 else str(prev_first)
+st.subheader("Key figures")
+st.caption(f"Totals for {period}." +
+           (f" Change is compared with {prev_period}." if previous else
+            " No earlier period to compare with."))
+
+# Four cards side by side
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Transactions", f"{selected['n']:,.0f}", delta("n"))
+c2.metric("Total volume (USD)", f"${selected['amount']:,.0f}", delta("amount"))
+c3.metric("Average amount (USD)", f"${selected['avg']:,.2f}", delta("avg"))
+# delta_color="inverse": for fraud, going down is good, so a decrease is shown in green
+c4.metric("Fraud rate", f"{selected['fraud_rate']:.3%}", delta("fraud_rate"),
+          delta_color="inverse", help="Share of transactions labelled as fraud. Lower is better.")
+
+# ---------------------------------------------------------------- trend
+st.subheader("Monthly trend")
+left, right = st.columns([3, 1])   # measure buttons get 3/4 of the width, the toggle 1/4
+metric_label = left.radio("Measure", list(METRICS), horizontal=True, label_visibility="collapsed")
+smooth = right.toggle("3-month average", value=False)
+column, _, fmt = METRICS[metric_label]   # the "how to combine" value is not needed here
+
+# Plotly needs a real date for the x-axis: the first day of each month
+trend = monthly.assign(date=pd.to_datetime(dict(year=monthly.year, month=monthly.month, day=1)))
+# Number format in the tooltip: percent, dollars or a plain number
+hover_fmt = ":.3%" if column == "fraud_rate" else (":$,.0f" if "amount" in column else ":,.0f")
+
+fig = go.Figure()
+# Solid line: the value for each month
+fig.add_scatter(x=trend.date, y=trend[column], name=metric_label, mode="lines",
+                line=dict(color=LINE_COLOR, width=2),
+                hovertemplate=f"%{{y{hover_fmt}}}<extra>{metric_label}</extra>")
+if smooth:
+    # Dotted line: average of this month and the two before it.
+    # This evens out monthly ups and downs so the long-term trend is easier to see.
+    fig.add_scatter(x=trend.date, y=trend[column].rolling(3, min_periods=1).mean(),
+                    name="3-month average", mode="lines",
+                    line=dict(color=LINE_COLOR, width=2, dash="dot"),
+                    hovertemplate=f"%{{y{hover_fmt}}}<extra>3-month avg</extra>")
+fig.update_layout(showlegend=smooth)   # a legend is only needed when there are two lines
+if column == "fraud_rate":
+    fig.update_yaxes(tickformat=".2%")
+st.plotly_chart(style(fig), use_container_width=True)
+
+# Short text insight under the chart: the month with the highest value
+best = trend.loc[trend[column].idxmax()]
+st.caption(f"Highest month: **{best.date:%B %Y}** with {fmt.format(best[column])}.")
+
+# ---------------------------------------------------------------- channels
+# One row per year and channel (Chip / Swipe / Online), made by jobs/02_descriptive.py
+channels_all = load("kpi_channel")
+if not channels_all.empty:
+    channels = channels_all[channels_all.year.isin(years)]   # same years as the filter
+    st.subheader("Payment channels")
+    col_a, col_b = st.columns(2)
+
+    # Left chart: each channel's share of all transactions in that year.
+    # transform("sum") puts the yearly total on every row, so each share is row / yearly total.
+    share = channels.assign(
+        share=channels.n_transactions / channels.groupby("year").n_transactions.transform("sum"))
+    fig_share = px.bar(
+        share, x="share", y=share.year.astype(str), color="channel", orientation="h",
+        category_orders={"channel": CHANNEL_ORDER}, color_discrete_map=CHANNEL_COLORS,
+        custom_data=["channel", "n_transactions"])   # extra values for the tooltip
+    fig_share.update_traces(
+        hovertemplate="%{customdata[0]}: %{x:.1%} (%{customdata[1]:,} tx)<extra></extra>")
+    fig_share.update_layout(barmode="stack", hovermode="closest", bargap=0.35)
+    fig_share.update_xaxes(tickformat=".0%", range=[0, 1])
+    # type="category": show years as labels (2017, 2018), not as numbers (2017.5)
+    # autorange="reversed": the earliest year at the top
+    fig_share.update_yaxes(type="category", autorange="reversed")
+    col_a.markdown("**Share of transactions by channel**")
+    col_a.plotly_chart(style(fig_share).update_layout(hovermode="closest"),
+                       use_container_width=True)
+
+    # Right chart: fraud rate per channel for all selected years together
+    fraud = channels.groupby("channel", as_index=False)[["n_fraud", "n_transactions"]].sum()
+    fraud["fraud_rate"] = fraud.n_fraud / fraud.n_transactions
+    fig_fraud = px.bar(
+        fraud, x="channel", y="fraud_rate", color="channel", text="fraud_rate",
+        category_orders={"channel": CHANNEL_ORDER}, color_discrete_map=CHANNEL_COLORS,
+        custom_data=["n_fraud"])
+    fig_fraud.update_traces(
+        texttemplate="%{text:.2%}", textposition="outside",   # value above each bar
+        cliponaxis=False,                                       # so the label is not cut off
+        hovertemplate="%{x}: %{y:.3%} (%{customdata[0]:,} frauds)<extra></extra>")
+    fig_fraud.update_layout(showlegend=False, bargap=0.45)    # the x-axis already names the channels
+    fig_fraud.update_yaxes(tickformat=".1%")
+    col_b.markdown("**Fraud rate by channel**")
+    col_b.plotly_chart(style(fig_fraud).update_layout(hovermode="closest"),
+                       use_container_width=True)
+
+    # Short text insight: how much riskier online payments are than chip payments.
+    # Only shown when both channels exist and chip has a fraud rate above zero.
+    online = fraud.set_index("channel").fraud_rate
+    if {"Online", "Chip"} <= set(online.index) and online["Chip"] > 0:
+        st.caption(f"Online payments are **{online['Online'] / online['Chip']:.0f}×** "
+                   "more likely to be fraud than chip payments.")
+
+# ---------------------------------------------------------------- table + export
+# Folded section with the raw monthly numbers, so readers can check the charts
+# and download the data for the selected years.
+with st.expander("Monthly figures (table)"):
+    table = monthly[["year", "month", "n_transactions", "total_amount", "avg_amount",
+                     "active_users", "n_fraud", "fraud_rate"]]
+    st.dataframe(
+        table, hide_index=True, use_container_width=True,
+        # Readable column names and number formats (the data itself is not changed)
+        column_config={
+            "year": st.column_config.NumberColumn("Year", format="%d"),
+            "month": st.column_config.NumberColumn("Month", format="%d"),
+            "n_transactions": st.column_config.NumberColumn("Transactions", format="%d"),
+            "total_amount": st.column_config.NumberColumn("Total (USD)", format="$%.0f"),
+            "avg_amount": st.column_config.NumberColumn("Average (USD)", format="$%.2f"),
+            "active_users": st.column_config.NumberColumn("Active users", format="%d"),
+            "n_fraud": st.column_config.NumberColumn("Frauds", format="%d"),
+            "fraud_rate": st.column_config.NumberColumn("Fraud rate", format="%.4f"),
+        })
+    # File name includes the selected years, e.g. overview_2017-2019.csv
+    st.download_button("Download CSV", table.to_csv(index=False),
+                       file_name=f"overview_{years[0]}-{years[-1]}.csv", mime="text/csv")
