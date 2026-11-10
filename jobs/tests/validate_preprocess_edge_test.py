@@ -1,9 +1,18 @@
 from pyspark.sql import SparkSession, functions as F
 
 # ============================================================
-# Edge-case validator for jobs/01_preprocess_edge_test.py
+# Edge-case validator for jobs/01_preprocess.py (run with test paths)
 # Expected clean output: 4 valid rows
-# Input rows: 11
+# Input rows: 11 (jobs/tests/data/edge_cases.csv)
+#
+# How to run:
+#   1. Upload the edge cases to HDFS (the namenode container only sees data/):
+#      cp jobs/tests/data/edge_cases.csv data/
+#      docker exec namenode hdfs dfs -mkdir -p /bank/test/raw
+#      docker exec namenode hdfs dfs -put -f /data/edge_cases.csv /bank/test/raw/
+#   2. Run the REAL job with test paths (no separate copy of the job):
+#      01_preprocess.py hdfs://namenode:9000/bank/test/raw hdfs://namenode:9000/bank/test/clean
+#   3. Run this file.
 # ============================================================
 
 OUTPUT_PATH = "hdfs://namenode:9000/bank/test/clean"

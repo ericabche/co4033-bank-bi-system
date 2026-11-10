@@ -1,4 +1,9 @@
-﻿import sys
+﻿"""Validates the clean Parquet output of jobs/01_preprocess.py on the real data.
+
+Checks the data contract in docs/TASKS.md: columns, types, valid values,
+no duplicates and correct year/month partitions.
+"""
+import sys
 
 from pyspark.sql import functions as F
 
@@ -30,8 +35,6 @@ EXPECTED_TYPES = {
     "is_fraud": "int"
 }
 
-EXPECTED_ROWS = 10000
-
 
 def main():
     spark = get_spark("validate-production-preprocessing")
@@ -44,6 +47,27 @@ def main():
         print(f"Input: {CLEAN_PATH}")
 
         df = spark.read.parquet(CLEAN_PATH)
+
+        # 13. Partition check is run FIRST, before caching.
+        # It uses input_file_name() to see which folder each row is stored in.
+        # Cached data lives in memory and no longer knows its file, so
+        # input_file_name() would be empty and the check would always fail.
+        file_year = F.regexp_extract(
+            F.input_file_name(), r"year=([0-9]+)", 1
+        ).cast("int")
+        file_month = F.regexp_extract(
+            F.input_file_name(), r"month=([0-9]+)", 1
+        ).cast("int")
+        bad_partition_path = df.filter(
+            file_year.isNull()
+            | file_month.isNull()
+            | (file_year != F.col("year"))
+            | (file_month != F.col("month"))
+        ).count()
+
+        # Cache the data in memory: every check below is a full scan, so without
+        # cache Spark would read all 24 million rows from HDFS about 12 times.
+        df = df.cache()
 
         actual_columns = set(df.columns)
         missing_columns = EXPECTED_COLUMNS - actual_columns
@@ -68,10 +92,13 @@ def main():
             return df.filter(condition).count()
 
         # 01. Total row count
+        # The row count is not fixed: it depends on the input (sample data, the
+        # full 24M dataset, ...). A hard-coded number (it was 10,000) made this
+        # check fail on any other input, so we only check that data exists.
         total_rows = df.count()
         add_check(
-            "Exactly 10,000 production rows",
-            total_rows == EXPECTED_ROWS,
+            "Clean data is not empty",
+            total_rows > 0,
             f"Actual rows: {total_rows:,}"
         )
 
@@ -193,21 +220,7 @@ def main():
             f"Duplicate rows: {duplicate_rows}"
         )
 
-        # 13. Verify physical year/month partition directories
-        file_year = F.regexp_extract(
-            F.input_file_name(), r"year=([0-9]+)", 1
-        ).cast("int")
-
-        file_month = F.regexp_extract(
-            F.input_file_name(), r"month=([0-9]+)", 1
-        ).cast("int")
-
-        bad_partition_path = count_bad(
-            file_year.isNull()
-            | file_month.isNull()
-            | (file_year != F.col("year"))
-            | (file_month != F.col("month"))
-        )
+        # 13. Verify physical year/month partition directories (computed above)
         add_check(
             "Parquet files are partitioned by matching year/month",
             bad_partition_path == 0,

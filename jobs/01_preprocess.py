@@ -1,10 +1,16 @@
 """Step 1 - Preprocessing: raw transaction CSV on HDFS -> clean Parquet.
 
-Input : hdfs://namenode:9000/bank/raw/transactions
-Output: hdfs://namenode:9000/bank/clean/transactions
+Input : hdfs://namenode:9000/bank/raw/transactions   (or the 1st argument)
+Output: hdfs://namenode:9000/bank/clean/transactions (or the 2nd argument)
 
 The output column names and order follow docs/TASKS.md exactly.
+
+Run with the real data (what scripts/run_pipeline.sh does):
+    01_preprocess.py
+Run the edge-case test on the same code, with test paths:
+    01_preprocess.py hdfs://namenode:9000/bank/test/raw hdfs://namenode:9000/bank/test/clean
 """
+import sys  # read the input/output paths from the command line
 
 from pyspark.sql import functions as F
 
@@ -61,7 +67,14 @@ def cleaned_string(name: str):
     return F.when(value.isNull() | (value == ""), F.lit(None).cast("string")).otherwise(value)
 
 
-def main() -> None:
+def main(raw_path: str = RAW_PATH, clean_path: str = CLEAN_PATH) -> None:
+    """Run the preprocessing job.
+
+    raw_path and clean_path default to the real HDFS paths from common.py.
+    They are parameters so the edge-case test can run THIS file with test paths,
+    instead of keeping a separate copy of the job. A copy would not get later
+    fixes, so the test could pass while the real job is broken.
+    """
     spark = get_spark("01-preprocess")
 
     try:
@@ -71,7 +84,7 @@ def main() -> None:
             .option("inferSchema", False)
             .option("mode", "PERMISSIVE")
             .option("encoding", "UTF-8")
-            .csv(RAW_PATH)
+            .csv(raw_path)
         )
 
         # Remove a possible UTF-8 BOM from the first header name.
@@ -205,20 +218,29 @@ def main() -> None:
         cleaned.printSchema()
 
         # Overwrite makes reruns deterministic and removes obsolete partitions.
+        # repartition("year", "month") puts all rows of one month in the same
+        # task before writing. Without it, every Spark task writes its own small
+        # file into every year/month folder. With about 30 years (~360 folders)
+        # in the full dataset, that can mean thousands of tiny files, which
+        # makes every later job slower. Now there is about one file per month.
         (
-            cleaned.write.mode("overwrite")
+            cleaned.repartition("year", "month")
+            .write.mode("overwrite")
             .partitionBy("year", "month")
-            .parquet(CLEAN_PATH)
+            .parquet(clean_path)
         )
 
-        rows_after = spark.read.parquet(CLEAN_PATH).count()
+        # Use clean_path (not CLEAN_PATH) so the edge-case test counts its own
+        # output and not the real data.
+        rows_after = spark.read.parquet(clean_path).count()
         print(f"[01_preprocess] Rows after cleaning:  {rows_after:,}")
         print(f"[01_preprocess] Rows removed:         {rows_before - rows_after:,}")
-        print(f"[01_preprocess] Parquet saved to:      {CLEAN_PATH}")
+        print(f"[01_preprocess] Parquet saved to:      {clean_path}")
 
     finally:
         spark.stop()
 
 
 if __name__ == "__main__":
-    main()
+    # No arguments -> real paths. Two arguments -> raw_path and clean_path.
+    main(*sys.argv[1:])
