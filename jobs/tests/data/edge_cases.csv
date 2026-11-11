@@ -1,0 +1,12 @@
+User,Card,Year,Month,Day,Time,Amount,Use Chip,Merchant Name,Merchant City,Merchant State,Zip,MCC,Errors?,Is Fraud?
+1001,0,2018,3,5,7:08,"$1,234.56",Chip Transaction,111,Houston,TX,77001.0,5411,,No
+1002,0,2018,3,6,10:15,$-50.00,Swipe Transaction,222,Austin,TX,73301.0,5812,,No
+1003,1,2018,3,7,23:59:30,$20.00,Online Transaction,333,ONLINE,,,4829,,Yes
+1004,0,2018,3,8,12:00,$15.00,Chip Transaction,444,Miami,FL,33101.0,5541,,No
+1004,0,2018,3,8,12:00,$15.00,Chip Transaction,444,Miami,FL,33101.0,5541,,No
+1005,0,2018,3,9,12:00,,Chip Transaction,555,Miami,FL,33101.0,5541,,No
+1006,0,2018,3,9,25:00,$10.00,Chip Transaction,666,Miami,FL,33101.0,5541,,No
+1007,0,2018,3,9,12:00,$10.00,Tap Transaction,777,Miami,FL,33101.0,5541,,No
+1008,0,2018,3,9,12:00,$10.00,Chip Transaction,888,Miami,FL,33101.0,5541,,Maybe
+,0,2018,3,9,12:00,$10.00,Chip Transaction,999,Miami,FL,33101.0,5541,,No
+1009,0,2018,3,9,12:00,abc,Chip Transaction,101,Miami,FL,33101.0,5541,,No

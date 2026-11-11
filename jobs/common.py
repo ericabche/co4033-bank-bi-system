@@ -13,6 +13,7 @@ MONGO_PACKAGE = "org.mongodb.spark:mongo-spark-connector_2.12:10.3.0"
 def get_spark(app_name: str) -> SparkSession:
     return (
         SparkSession.builder.appName(app_name)
+        .config("spark.hadoop.dfs.replication", "1")
         .config("spark.mongodb.write.connection.uri", MONGO_URI)
         .config("spark.sql.shuffle.partitions", "64")
         .getOrCreate()
