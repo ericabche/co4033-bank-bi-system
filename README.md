@@ -23,7 +23,7 @@ In progress – final submission due 20 December 2026.
 | Infrastructure (Docker, HDFS, Spark, MongoDB) | ✅ Done |
 | `01_preprocess` – CSV to clean Parquet | ✅ Done, tested on the full dataset |
 | `02_descriptive` + `03_segmentation` (approach 1) | ⏳ Not started |
-| `04_fraud_model` (approach 2) | 🔄 Code done, first run on the full dataset in progress |
+| `04_fraud_model` (approach 2) | ✅ Done, tested on the full dataset 
 | Overview page | ✅ Done (tested with demo data) |
 | Fraud page | ✅ Done (tested with sample data) |
 | Segments and Geography pages | ⏳ Not started |
