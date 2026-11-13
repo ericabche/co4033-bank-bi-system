@@ -14,10 +14,22 @@ Ho Chi Minh City University of Technology (HCMUT), semester 261 (2026–2027).
 | 2660019 | Jimmy Bui |
 | 2660020 | Erica Bich Che |
 
-**Status:** In progress – final submission due 20 December 2026.
+## Status
+
+In progress – final submission due 20 December 2026.
+
+| Part | Status |
+|---|---|
+| Infrastructure (Docker, HDFS, Spark, MongoDB) | ✅ Done |
+| `01_preprocess` – CSV to clean Parquet | ✅ Done, tested on the full dataset |
+| `02_descriptive` + `03_segmentation` (approach 1) | ⏳ Not started |
+| `04_fraud_model` (approach 2) | 🔄 Code done, first run on the full dataset in progress |
+| Overview page | ✅ Done (tested with demo data) |
+| Fraud page | ✅ Done (tested with sample data) |
+| Segments and Geography pages | ⏳ Not started |
 
 > **Note:** The images below are early sketches of the planned design,
-> not screenshots of the finished system. All numbers are sample values.
+> not screenshots of the finished system. All numbers in them are sample values.
 
 ## Architecture
 
@@ -30,10 +42,11 @@ into **HDFS**, so the pipeline can always be re-run from the original data.
 partitioned by year and month. Two analytics approaches run on the curated data:
 a **descriptive** approach (monthly KPIs, aggregates by channel, state and merchant
 category, and K-means customer segmentation) and a **predictive** approach
-(fraud detection with gradient-boosted trees in Spark MLlib). The results are
-stored in **MongoDB**, which the **Streamlit dashboard** reads from. This keeps the
-dashboard fast, because the heavy processing runs once in batch rather than on
-every click. The dashboard has four pages, one per group member.
+(fraud detection with gradient-boosted trees in Spark MLlib, compared with
+Logistic Regression). The results are stored in **MongoDB**, which the
+**Streamlit dashboard** reads from. This keeps the dashboard fast, because the heavy
+processing runs once in batch rather than on every click. The dashboard has four
+pages, one per group member.
 
 | Colour | Meaning |
 |---|---|
@@ -61,7 +74,23 @@ The numbers follow the data:
 6. The **Streamlit** dashboard reads from MongoDB and shows the four pages.
 
 Each service has a web address for checking that it works:
-HDFS on port 9870, Spark on port 8080 and the dashboard on port 8501.
+HDFS on port 9870, Spark on port 8080 (and 4040 while a job runs) and the dashboard on port 8501.
+
+## The data in numbers
+
+Results from `01_preprocess.py` on the full dataset:
+
+| | |
+|---|---|
+| Rows in the raw CSV | 24,386,900 |
+| Rows after cleaning | 24,386,834 (66 removed) |
+| Size as CSV / as Parquet | 2.2 GB / 385 MB (about 83 % smaller) |
+| Channels | Swipe 63.1 %, Chip 25.8 %, Online 11.1 % |
+| Fraud | 29,757 rows = **0.12 %** |
+
+Fraud is very rare: a model that always says "not fraud" is 99.88 % accurate but
+useless. That is why the fraud model is judged on PR-AUC, precision and recall,
+not accuracy.
 
 ## Dashboard preview
 
@@ -69,18 +98,18 @@ HDFS on port 9870, Spark on port 8080 and the dashboard on port 8501.
 
 A mockup of the **Fraud** page, showing the layout planned for all four pages.
 The sidebar switches between Overview, Segments, Fraud and Geography.
-Filters at the top narrow the data by time period, card type and industry, and the
-Export button downloads the current view as CSV. The KPI cards summarise the fraud
-rate, transactions flagged today, estimated losses and the model's ROC-AUC.
-The charts show fraud cases per month and which payment channel fraud happens in.
-The table lists the transactions with the highest risk score from the fraud model,
-so an analyst can review them first.
+Filters narrow the data by time period, channel and amount, and the
+Export button downloads the current view as CSV. The KPI cards summarise the
+model's quality, and the table lists the transactions with the highest risk score
+from the fraud model, so an analyst can review them first.
 
 ## Folder structure
 
 ```
 co4033-bank-bi-system/
 ├── docker-compose.yml       HDFS, Spark, MongoDB and dashboard
+├── spark/
+│   └── Dockerfile           Spark image with numpy and pandas (needed by MLlib)
 ├── data/                    dataset goes here (not in Git)
 ├── docs/
 │   ├── TASKS.md             tasks, checklists and data contract
@@ -90,10 +119,12 @@ co4033-bank-bi-system/
 │   ├── 01_preprocess.py     CSV -> clean Parquet
 │   ├── 02_descriptive.py    monthly KPIs, channel, state, MCC aggregates
 │   ├── 03_segmentation.py   customer profiles + K-means
-│   └── 04_fraud_model.py    features, GBT model, metrics, alerts
+│   ├── 04_fraud_model.py    features, GBT + Logistic Regression, metrics, alerts
+│   └── tests/               validators for 01_preprocess + edge-case test data
 ├── dashboard/               Streamlit app
 │   ├── overview.py          page 1: Overview (start page)
 │   ├── db.py                shared MongoDB connection
+│   ├── seed_demo_data.py    fills MongoDB with fake data for building pages
 │   └── pages/
 │       ├── 1_segments.py    page 2: Segments
 │       ├── 2_fraud.py       page 3: Fraud
@@ -104,24 +135,32 @@ co4033-bank-bi-system/
     └── run_pipeline.sh      runs the Spark jobs on the cluster
 ```
 
+## Requirements
+
+- Docker Desktop with at least **8 GB memory** assigned (Settings → Resources)
+- About **15 GB free disk space** for the full dataset: the data itself, plus
+  Spark's temporary files when it sorts 24 million rows (the fraud job needs the most)
+- On Mac: keep the project **outside iCloud** folders (Desktop, Documents),
+  for example in `~/Projects`. See [Troubleshooting](#troubleshooting).
+
 ## Getting the data
 
-The dataset is not stored in this repo (it is about 2.3 GB).
+The dataset is not stored in this repo (it is about 2.2 GB).
 
 1. Download "Credit Card Transactions" by Erik Altman from Kaggle:
    https://www.kaggle.com/datasets/ealtman2019/credit-card-transactions
 2. Unzip it and rename the large transactions CSV to `transactions.csv`.
-3. Put it (and the smaller users and cards files) in the `data/` folder.
+3. Put it in the `data/` folder.
+4. After uploading to HDFS (see below) you can delete `data/transactions.csv`
+   to save space. HDFS keeps its own copy.
 
 To test without the real data, run `python3 scripts/make_sample.py 100000`.
 This writes a small fake file, `data/sample_transactions.csv`, and never touches the real one.
 
 ## Quick start
 
-Requires Docker Desktop with at least 8 GB memory assigned.
-
 ```bash
-# 1. Start everything
+# 1. Start everything (--build also builds the Spark image with numpy and pandas)
 docker compose up -d --build
 
 # 2. Load data into HDFS: either a small test file ...
@@ -130,7 +169,7 @@ python3 scripts/make_sample.py 100000
 #    ... or the real dataset (see "Getting the data")
 ./scripts/upload_to_hdfs.sh
 
-# 3. Run the pipeline
+# 3. Run the pipeline (all jobs in order)
 ./scripts/run_pipeline.sh
 
 # 4. Open the dashboard
@@ -141,21 +180,66 @@ Web UIs: HDFS http://localhost:9870 · Spark http://localhost:8080 · Dashboard 
 
 Run a single step again: `./scripts/run_pipeline.sh 03_segmentation.py`
 
-## Working on the full dataset
+**After `git pull`:** if `spark/Dockerfile` or `dashboard/requirements.txt` changed,
+run `docker compose up -d --build` again.
 
-- Develop against `make_sample.py` data first; switch to the 24M-row file when the code works.
-- If the laptop struggles, raise `SPARK_WORKER_MEMORY` in `docker-compose.yml` or filter to a few years in `01_preprocess.py`.
-- `04_fraud_model.py` trains on years before 2018 and tests on 2018+ so no future data leaks into training.
+### Build a page before the jobs are ready
+
+Fill MongoDB with fake data for all collections:
+
+```bash
+docker compose exec dashboard python seed_demo_data.py
+```
+
+The dashboard reloads by itself when you save a file in `dashboard/`.
+
+## Testing
+
+```bash
+# Check the clean Parquet on the full dataset (13 checks)
+./scripts/run_pipeline.sh tests/validate_preprocess_production.py
+
+# Edge-case test (12 checks): see the steps at the top of
+# jobs/tests/validate_preprocess_edge_test.py
+```
+
+`jobs/tests/data/README.md` explains each row in `edge_cases.csv`.
+
+## How the fraud model works
+
+- **Features** are known at the moment of the transaction: amount, hour, weekday,
+  channel, merchant category, errors, foreign merchant, and the user's history
+  (number of earlier transactions, amount compared with the user's average,
+  time since the previous transaction, change of state).
+- **Time-based split:** trains on years before 2018 and tests on 2018 and later,
+  so no future data leaks into training.
+- **Class imbalance:** all fraud rows are kept, the non-fraud rows are sampled
+  (at most 50 per fraud row), and fraud gets a higher weight.
+- **Evaluation:** ROC-AUC, PR-AUC, and precision and recall at the threshold
+  with the best F1 score. GBT is compared with Logistic Regression.
+- The dashboard has a threshold slider, so the user can trade fewer false alarms
+  against more fraud found.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `ModuleNotFoundError: numpy` or `pandas` | The Spark image is old: `docker compose up -d --build` |
+| `No space left on device` | `docker compose restart spark-master spark-worker` (removes Spark temp files) and `docker builder prune -af`. Free at least 15 GB. |
+| `Input/output error` on `/opt/jobs/...` (Mac) | The project is in an iCloud folder and macOS moved files to the cloud. Move the project to `~/Projects`, or restart Docker Desktop. |
+| `OutOfMemory` / `ExecutorLostFailure` | Give Docker more memory, or raise `SPARK_WORKER_MEMORY` in `docker-compose.yml` and `--executor-memory` in `scripts/run_pipeline.sh` |
+| `put: /data/transactions.csv: No such file` | The CSV is not in `data/`, or it has a different name |
+| Dashboard page is empty | The job for that page has not run yet. Run it, or use `seed_demo_data.py` |
 
 ## Tasks
 
-Who does what, checklists and the **data contract** (column and MongoDB
+Who does what, checklists, deadlines and the **data contract** (column and MongoDB
 collection names that all parts must use) are in [docs/TASKS.md](docs/TASKS.md).
 Read it before you start coding.
 
 ## How we work
 
-- Never push directly to `main`. All changes go through a pull request.
+- Never push directly to `main`. All changes go through a pull request with one approval.
 - Create one branch per task: `feature/<name>`, `fix/<name>` or `docs/<name>`.
 - Start from the newest main: `git checkout main && git pull`.
 - Delete the branch after it is merged.
@@ -165,6 +249,6 @@ Read it before you start coding.
 ## Next steps (ideas for a higher score)
 
 - Pick K for K-means by comparing silhouette scores for K = 3..6 and show the plot in the report.
-- Tune the fraud threshold for precision vs. recall; compare GBT with Random Forest and Logistic Regression.
+- Compare GBT with a third model (for example Random Forest).
 - Add more dashboard features: date range picker, drill-down from state to city, "score a new transaction" form.
 - Report: justify HDFS + Parquet + MongoDB against alternatives (e.g. only PostgreSQL, Cassandra, Delta Lake).
