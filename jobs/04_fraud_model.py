@@ -15,7 +15,7 @@ How it works:
      training set, and give the frauds a higher weight (weightCol).
   4. Train a GBTClassifier and a Logistic Regression (for comparison).
   5. Evaluate both on the full, untouched test set: ROC-AUC, PR-AUC,
-     precision and recall.
+     precision and recall at the threshold with the best F1 score.
   6. Save metrics, alerts and the GBT model.
 
 Run: ./scripts/run_pipeline.sh 04_fraud_model.py
@@ -36,7 +36,9 @@ from common import CLEAN_PATH, HDFS, get_spark, write_mongo
 MODEL_PATH = f"{HDFS}/bank/models/fraud_gbt"
 TEST_FROM_YEAR = 2018      # train: year < 2018, test: year >= 2018
 NEG_PER_FRAUD = 50         # max. number of non-fraud rows kept per fraud row in training
-THRESHOLD = 0.5            # score >= THRESHOLD means "predicted fraud"
+# No fixed threshold: each model is evaluated at the threshold with the best
+# F1 score (see best_f1). A fixed 0.5 does not fit here, because training gives
+# fraud a high weight, which pushes all scores up and gives many false alarms at 0.5.
 N_ALERTS = 5000            # rows written to fraud_alerts
 SEED = 42
 
@@ -160,15 +162,27 @@ def threshold_table(scored: DataFrame) -> list[dict]:
     return rows[::-1]
 
 
+def best_f1(thresholds: list[dict]) -> dict:
+    """The row of the threshold table with the best F1 score.
+
+    F1 is the balance between precision (few false alarms) and recall (little
+    fraud missed). The dashboard slider starts at this threshold.
+    """
+    def f1(row: dict) -> float:
+        p, rc = row["precision"], row["recall"]
+        return 2 * p * rc / (p + rc) if p + rc else 0.0
+    return max(thresholds, key=f1)
+
+
 def evaluate(name: str, scored: DataFrame, thresholds: list[dict]) -> dict:
-    """ROC-AUC and PR-AUC, plus precision/recall at THRESHOLD."""
+    """ROC-AUC and PR-AUC, plus precision/recall at the best-F1 threshold."""
     evaluator = BinaryClassificationEvaluator(labelCol="label", rawPredictionCol="rawPrediction")
-    at = thresholds[round(THRESHOLD * 100)]
+    at = best_f1(thresholds)
     return {
         "model": name,
         "auc": float(evaluator.evaluate(scored, {evaluator.metricName: "areaUnderROC"})),
         "pr_auc": float(evaluator.evaluate(scored, {evaluator.metricName: "areaUnderPR"})),
-        "precision": at["precision"], "recall": at["recall"], "threshold": THRESHOLD,
+        "precision": at["precision"], "recall": at["recall"], "threshold": at["threshold"],
         "tp": at["tp"], "fp": at["fp"], "fn": at["fn"],
     }
 
@@ -176,14 +190,25 @@ def evaluate(name: str, scored: DataFrame, thresholds: list[dict]) -> dict:
 # ---------------------------------------------------------------- main
 def main() -> None:
     spark = get_spark("04-fraud-model")
+    try:
+        run(spark)
+    finally:
+        # Always stop Spark, also when something fails, so the cluster is freed
+        spark.stop()
 
+
+def run(spark) -> None:
+    """All the steps of the job (called by main)."""
     clean = spark.read.parquet(CLEAN_PATH).filter(
         F.col("is_fraud").isNotNull() & F.col("ts").isNotNull() & F.col("amount").isNotNull())
     data = add_features(clean)
 
     # 2. Time-based split
     train_all = data.filter(F.col("year") < TEST_FROM_YEAR)
-    test = data.filter(F.col("year") >= TEST_FROM_YEAR)
+    # Persist the test set: the user-history features need a sort of all rows per
+    # user, which is expensive. Without persist, Spark would compute the test
+    # features again for every model (GBT and Logistic Regression).
+    test = data.filter(F.col("year") >= TEST_FROM_YEAR).persist(StorageLevel.MEMORY_AND_DISK)
 
     # 3. Class imbalance. Count the classes in the training period first.
     counts = {r["label"]: r["count"] for r in train_all.groupBy("label").count().collect()}
@@ -219,6 +244,7 @@ def main() -> None:
         metrics = evaluate(name, scored, thresholds)
         results.append(metrics)
         print(f"[04_fraud_model] {name}: ROC-AUC {metrics['auc']:.4f}, PR-AUC {metrics['pr_auc']:.4f}, "
+              f"threshold {metrics['threshold']:.2f}, "
               f"precision {metrics['precision']:.4f}, recall {metrics['recall']:.4f} "
               f"(tp {metrics['tp']:,}, fp {metrics['fp']:,}, fn {metrics['fn']:,})")
         if name == "GBT":
@@ -239,8 +265,6 @@ def main() -> None:
 
     gbt_model.write().overwrite().save(MODEL_PATH)
     print(f"[04_fraud_model] Saved model to {MODEL_PATH}")
-
-    spark.stop()
 
 
 if __name__ == "__main__":
