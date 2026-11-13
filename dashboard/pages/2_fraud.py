@@ -70,7 +70,8 @@ st.sidebar.header("Filters")
 threshold = st.sidebar.slider(
     "Risk threshold", min_value=0.0, max_value=0.99, value=float(metrics.threshold), step=0.01,
     help="A transaction is flagged as fraud when its score is at or above this value. "
-         "Higher = fewer false alarms, but more fraud is missed.")
+         "Higher = fewer false alarms, but more fraud is missed. "
+         "Starts at the threshold with the best F1 score.")
 
 alerts = alerts_all.copy()
 if not alerts.empty:
@@ -154,16 +155,20 @@ with right:
 # ---------------------------------------------------------------- 4. model comparison
 if not models.empty:
     st.subheader("Model comparison")
-    st.caption(f"Both models are trained on the same data and tested on the same test set "
-               f"(threshold {metrics.threshold:.2f}). The first row is the best PR-AUC.")
+    # Each model is shown at its own best-F1 threshold (set in 04_fraud_model.py),
+    # so the threshold is a column in the table instead of one number here.
+    st.caption("Both models are trained on the same data and tested on the same test set. "
+               "Each model is shown at the threshold with its best F1 score. "
+               "The first row is the best PR-AUC.")
     st.dataframe(
         models.sort_values("pr_auc", ascending=False)[
-            ["model", "auc", "pr_auc", "precision", "recall", "tp", "fp", "fn"]],
+            ["model", "auc", "pr_auc", "threshold", "precision", "recall", "tp", "fp", "fn"]],
         hide_index=True, use_container_width=True,
         column_config={
             "model": "Model",
             "auc": st.column_config.NumberColumn("ROC-AUC", format="%.3f"),
             "pr_auc": st.column_config.NumberColumn("PR-AUC", format="%.3f"),
+            "threshold": st.column_config.NumberColumn("Threshold", format="%.2f"),
             "precision": st.column_config.NumberColumn("Precision", format="%.3f"),
             "recall": st.column_config.NumberColumn("Recall", format="%.3f"),
             "tp": st.column_config.NumberColumn("Fraud caught", format="%d"),
