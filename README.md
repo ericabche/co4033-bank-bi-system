@@ -22,11 +22,12 @@ In progress – final submission due 20 December 2026.
 |---|---|
 | Infrastructure (Docker, HDFS, Spark, MongoDB) | ✅ Done |
 | `01_preprocess` – CSV to clean Parquet | ✅ Done, tested on the full dataset |
-| `02_descriptive` + `03_segmentation` (approach 1) | ⏳ Not started |
-| `04_fraud_model` (approach 2) | ✅ Done, tested on the full dataset 
+| `02_descriptive` + `03_segmentation` (approach 1) | 🔄 Code done, tested on sample data. Not yet run on the full dataset |
+| `04_fraud_model` (approach 2) | ✅ Done, tested on the full dataset |
 | Overview page | ✅ Done (tested with demo data) |
 | Fraud page | ✅ Done (tested with sample data) |
-| Segments and Geography pages | ⏳ Not started |
+| Segments and Geography pages | 🔄 Done, tested with sample data. Waiting for real data from jobs 02 and 03 |
+| Report and slides | ⏳ In progress |
 
 > **Note:** The images below are early sketches of the planned design,
 > not screenshots of the finished system. All numbers in them are sample values.
@@ -118,7 +119,7 @@ co4033-bank-bi-system/
 │   ├── common.py            shared paths and Spark/Mongo helpers
 │   ├── 01_preprocess.py     CSV -> clean Parquet
 │   ├── 02_descriptive.py    monthly KPIs, channel, state, MCC aggregates
-│   ├── 03_segmentation.py   customer profiles + K-means
+│   ├── 03_segmentation.py   customer features + K-means (K = 3–6, best silhouette)
 │   ├── 04_fraud_model.py    features, GBT + Logistic Regression, metrics, alerts
 │   └── tests/               validators for 01_preprocess + edge-case test data
 ├── dashboard/               Streamlit app
@@ -205,6 +206,18 @@ The dashboard reloads by itself when you save a file in `dashboard/`.
 
 `jobs/tests/data/README.md` explains each row in `edge_cases.csv`.
 
+## How the customer segmentation works
+
+- **One row per customer** with seven features: number of transactions, average
+  and total amount, online share, number of merchant categories, number of
+  merchants and active days.
+- **Preparation:** log for the very skewed features, then all features are scaled
+  (StandardScaler), because K-means is based on distances.
+- **Choice of K:** K-means is trained for K = 3, 4, 5 and 6. The K with the best
+  silhouette score is used, and all scores are saved for the dashboard and the report.
+- **Stable numbers:** segment 0 is always the segment with the highest average
+  total amount, so the numbers mean the same every time the job runs.
+
 ## How the fraud model works
 
 - **Features** are known at the moment of the transaction: amount, hour, weekday,
@@ -236,19 +249,3 @@ The dashboard reloads by itself when you save a file in `dashboard/`.
 Who does what, checklists, deadlines and the **data contract** (column and MongoDB
 collection names that all parts must use) are in [docs/TASKS.md](docs/TASKS.md).
 Read it before you start coding.
-
-## How we work
-
-- Never push directly to `main`. All changes go through a pull request with one approval.
-- Create one branch per task: `feature/<name>`, `fix/<name>` or `docs/<name>`.
-- Start from the newest main: `git checkout main && git pull`.
-- Delete the branch after it is merged.
-- Do not change the column names from `01_preprocess.py` without telling the group,
-  because the other jobs depend on them.
-
-## Next steps (ideas for a higher score)
-
-- Pick K for K-means by comparing silhouette scores for K = 3..6 and show the plot in the report.
-- Compare GBT with a third model (for example Random Forest).
-- Add more dashboard features: date range picker, drill-down from state to city, "score a new transaction" form.
-- Report: justify HDFS + Parquet + MongoDB against alternatives (e.g. only PostgreSQL, Cassandra, Delta Lake).
