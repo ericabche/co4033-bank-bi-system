@@ -165,7 +165,7 @@ def fraud() -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def build_all() -> dict[str, pd.DataFrame]:
-    """All eight collections as {collection name: DataFrame}."""
+    """All demo collections as {collection name: DataFrame}."""
     monthly = kpi_monthly()   # built first: kpi_channel and geo use its totals
     users, profiles = segments()
     metrics, alerts = fraud()
@@ -176,6 +176,10 @@ def build_all() -> dict[str, pd.DataFrame]:
         "geo_mcc": geo(monthly, "mcc", MCCS),
         "user_segments": users,
         "segment_profiles": profiles,
+        # Silhouette score for each K that 03_segmentation.py tests (K = 4 is "chosen")
+        "segment_k_scores": pd.DataFrame({
+            "k": [3, 4, 5, 6], "silhouette": [0.41, 0.52, 0.47, 0.44],
+            "chosen": [False, True, False, False]}),
         "fraud_metrics": metrics,
         "fraud_alerts": alerts,
     }
