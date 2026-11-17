@@ -76,6 +76,17 @@ Fraud: 29,757 rows = **0.12 %**.
 Need a new field or collection? Add it and update this table in the same pull request.
 Need to change or remove one? Ask the group first.
 
+### Long branch integration notes
+
+Jobs 02 and 03 exclude refunds; their counts and fraud rates describe purchases.
+`segment_profiles` uses the original feature names without a `mean_` prefix.
+This branch's job 03 uses StandardScaler on raw features with seed 36; it does
+not use the log transformation of main's published run. The published segment
+names/results must therefore be revalidated before applying them to this model.
+`segment_k_scores` also includes `n_users, actual_clusters, seed`. Scores are
+exported as CSV under `/bank/analytics/segmentation/silhouette_scores` on HDFS.
+See [LONG_ANALYTICS.md](LONG_ANALYTICS.md) for isolated tests and integration.
+
 ## Checklists ("done" means all boxes are ticked)
 
 ### Task 1 – Preprocessing + Geography (Minh)

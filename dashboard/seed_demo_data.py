@@ -132,6 +132,8 @@ def segments(n_users: int = 2000) -> tuple[pd.DataFrame, pd.DataFrame]:
         users[col] = users[col].round().astype(int)          # counts are whole numbers
     users.insert(0, "segment", labels)
     users.insert(0, "user_id", [str(i) for i in range(n_users)])
+    order = users.groupby("segment").total_amount.mean().sort_values(ascending=False).index
+    users["segment"] = users.segment.map({old: new for new, old in enumerate(order)})
     # Average of every feature per segment, plus the number of users in it
     profiles = users.groupby("segment", as_index=False).agg(
         n_users=("user_id", "count"), **{f: (f, "mean") for f in FEATURES}).round(2)
@@ -176,10 +178,10 @@ def build_all() -> dict[str, pd.DataFrame]:
         "geo_mcc": geo(monthly, "mcc", MCCS),
         "user_segments": users,
         "segment_profiles": profiles,
-        # Silhouette score for each K that 03_segmentation.py tests (K = 4 is "chosen")
         "segment_k_scores": pd.DataFrame({
             "k": [3, 4, 5, 6], "silhouette": [0.41, 0.52, 0.47, 0.44],
-            "chosen": [False, True, False, False]}),
+            "chosen": [False, True, False, False],
+        }),
         "fraud_metrics": metrics,
         "fraud_alerts": alerts,
     }

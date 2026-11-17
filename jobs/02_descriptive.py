@@ -20,6 +20,7 @@ only reads small tables and stays fast.
 Run: ./scripts/run_pipeline.sh 02_descriptive.py
 """
 from pyspark.sql import DataFrame
+from pyspark import StorageLevel
 from pyspark.sql import functions as F
 
 from common import CLEAN_PATH, get_spark, write_mongo
@@ -89,32 +90,35 @@ def main() -> None:
         spark.stop()
 
 
+def purchases_only(clean):
+    """Shared purchase population; missing geography remains a visible group."""
+    return (clean.filter(F.col("is_refund") == 0)
+            .fillna({"channel": "Unknown", "state": "Unknown", "mcc": "Unknown"})
+            .select("year", "month", "user_id", "amount", "channel", "state", "mcc", "is_fraud"))
+
+
 def run(spark) -> None:
     """All the steps of the job (called by main)."""
     purchases = (
-        spark.read.parquet(CLEAN_PATH)
-        .filter(F.col("is_refund") == 0)
-        # Missing values become their own group instead of a null key in MongoDB
-        .fillna({"channel": "Unknown", "state": "Unknown", "mcc": "Unknown"})
-        # Only the columns the four tables need: less data to move around
-        .select("year", "month", "user_id", "amount", "channel", "state", "mcc", "is_fraud")
-        # The data is read four times (once per table). Cache keeps it in memory
-        # after the first read, so HDFS is only read once.
-        .cache()
+        purchases_only(spark.read.parquet(CLEAN_PATH))
+        # Reused by four aggregations; allow spill instead of requiring all RAM.
+        .persist(StorageLevel.MEMORY_AND_DISK)
     )
-    print(f"[02_descriptive] Purchases (refunds left out): {purchases.count():,} rows")
+    try:
+        print(f"[02_descriptive] Purchases (refunds left out): {purchases.count():,} rows")
 
-    tables = {
-        "kpi_monthly": kpi_monthly(purchases),
-        "kpi_channel": kpi_channel(purchases),
-        "geo_state": geo_state(purchases),
-        "geo_mcc": geo_mcc(purchases),
-    }
-    for name, table in tables.items():
-        write_mongo(table, name)
-        print(f"[02_descriptive] Wrote {name}: {table.count():,} rows")
+        tables = {
+            "kpi_monthly": kpi_monthly(purchases),
+            "kpi_channel": kpi_channel(purchases),
+            "geo_state": geo_state(purchases),
+            "geo_mcc": geo_mcc(purchases),
+        }
+        for name, table in tables.items():
+            write_mongo(table, name)
+            print(f"[02_descriptive] Wrote {name}: {table.count():,} rows")
+    finally:
+        purchases.unpersist()
 
-    purchases.unpersist()
 
 
 if __name__ == "__main__":

@@ -14,8 +14,8 @@ Layout of the page (top to bottom):
 Interactive features: segment filter, X and Y feature for the scatter plot,
 log scale toggle, minimum number of transactions, CSV download.
 """
-import numpy as np
 import pandas as pd
+import math
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
@@ -30,17 +30,6 @@ st.set_page_config(page_title="Bank BI – Segments", page_icon=":bank:", layout
 # every chart on the page.
 BLUE, ORANGE = "#2a78d6", "#eb6834"
 SEGMENT_COLORS = [BLUE, ORANGE, "#1f9e89", "#8a5cd6", "#d4a017", "#6b7280"]
-
-# Names for the segments of the full dataset (K = 3, chosen by the silhouette score).
-# Segments are numbered by total amount (0 = highest), so the numbers are stable.
-# The names only fit K = 3. If the job picks another K, the page falls back to
-# "Segment 0", "Segment 1", ... and these names are not used.
-NAMED_K = 3
-SEGMENT_LABELS = {
-    0: "Heavy online users",       # most transactions per day, online share far above average
-    1: "Core in-store customers",  # large, steady customers who mostly pay in a shop
-    2: "Short-history customers",  # only about 95 active days, against about 4,600 for the others
-}
 
 # Feature name in the data -> label shown on the page
 FEATURES = {
@@ -67,29 +56,22 @@ def style(fig: go.Figure, height: int = 320) -> go.Figure:
     return fig
 
 
-def segment_name(number: int, k: int) -> str:
-    """Text label for a segment, e.g. "0 · Heavy online users".
-
-    Text (not a number) makes Plotly use a separate colour per segment.
-    """
-    number = int(number)
-    if k == NAMED_K and number in SEGMENT_LABELS:
-        return f"{number} · {SEGMENT_LABELS[number]}"
-    return f"Segment {number}"
+def segment_name(number: int) -> str:
+    """Text label for a segment number. Text makes Plotly use separate colours."""
+    return f"Segment {int(number)}"
 
 
 def log_ticks(values: pd.Series) -> dict:
-    """Axis settings so a log axis only shows 10, 100, 1k, 10k ... (no 2, 5, 8 in between)."""
-    low, high = int(np.floor(np.log10(values.min()))), int(np.ceil(np.log10(values.max())))
-    powers = [10 ** e for e in range(low, high + 1)]
+    """Show powers of ten on positive log axes (from the main branch)."""
+    low, high = math.floor(math.log10(values.min())), math.ceil(math.log10(values.max()))
+    powers = [10 ** exponent for exponent in range(low, high + 1)]
     return dict(tickmode="array", tickvals=powers, ticktext=[f"{v:,.0f}" for v in powers])
 
 
 # ---------------------------------------------------------------- data
 st.title("Segments")
-st.caption("Customers grouped by how they use their cards. K-means puts customers with "
-           "similar behaviour in the same segment. Segment 0 spends the most in total, "
-           "the last segment the least.")
+st.caption("Purchases only, across the full observation period. Segment IDs are ordered "
+           "by average total spending per customer, highest first.")
 
 # Stop if the job has not run yet (load() shows a warning)
 profiles = load("segment_profiles")
@@ -98,10 +80,29 @@ if profiles.empty or users_all.empty:
     st.stop()
 k_scores = load("segment_k_scores")    # may be empty with old demo data
 
+# Accept profiles produced by the earlier job, as well as the shared contract.
+profiles = profiles.rename(columns={f"mean_{f}": f for f in FEATURES if f not in profiles})
+for frame, required in [(profiles, {"segment", "n_users", *FEATURES}),
+                        (users_all, {"user_id", "segment", *FEATURES})]:
+    missing = required - set(frame.columns)
+    if missing:
+        st.error("Missing fields: " + ", ".join(sorted(missing)))
+        st.stop()
+    numeric = list(required - {"user_id"})
+    frame[numeric] = frame[numeric].apply(pd.to_numeric, errors="coerce")
+    if frame[numeric].isna().any().any() or frame[numeric].isin([float("inf"), -float("inf")]).any().any():
+        st.error("Segment data contains missing or non-finite numbers. Rerun job 03.")
+        st.stop()
+if (profiles.n_users <= 0).any():
+    st.error("Segment sizes must be positive.")
+    st.stop()
+if not k_scores.empty and not {"k", "silhouette", "chosen"} <= set(k_scores.columns):
+    st.warning("K scores have an older schema; rerun job 03.")
+    k_scores = pd.DataFrame()
+
 profiles = profiles.sort_values("segment").reset_index(drop=True)
-n_segments = len(profiles)
-profiles["name"] = profiles.segment.map(lambda n: segment_name(n, n_segments))
-users_all["name"] = users_all.segment.map(lambda n: segment_name(n, n_segments))
+profiles["name"] = profiles.segment.map(segment_name)
+users_all["name"] = users_all.segment.map(segment_name)
 names = list(profiles.name)
 color_map = {name: SEGMENT_COLORS[i % len(SEGMENT_COLORS)] for i, name in enumerate(names)}
 
@@ -122,8 +123,9 @@ y_col = st.sidebar.selectbox("Y axis", feature_keys, index=feature_keys.index("a
 log_scale = st.sidebar.toggle("Log scale", value=True,
                               help="Spreads out the points when a few customers have very high values.")
 
-# No segment chosen = show all (an empty page helps nobody)
-users = users_all[users_all.name.isin(chosen or names) & (users_all.n_tx >= min_tx)]
+# An empty selection intentionally gives an empty customer view.
+users = users_all[users_all.name.isin(chosen) & (users_all.n_tx >= min_tx)]
+st.caption("KPI cards and profiles describe all customers. Filters apply to the scatter plot and CSV table.")
 
 # ---------------------------------------------------------------- 1. key numbers
 largest = profiles.loc[profiles.n_users.idxmax()]
@@ -133,10 +135,12 @@ c2.metric("Segments (K)", f"{len(profiles)}")
 c3.metric("Largest segment", largest["name"],
           f"{largest.n_users / profiles.n_users.sum():.0%} of customers", delta_color="off")
 if not k_scores.empty and "chosen" in k_scores:
-    best = k_scores[k_scores.chosen].iloc[0]
-    c4.metric("Silhouette score", f"{best.silhouette:.3f}",
-              help="How well separated the segments are. From -1 to 1, higher is better. "
-                   "Above about 0.5 means clear groups, around 0.25–0.5 means the groups overlap.")
+    selected_scores = k_scores[k_scores.chosen.eq(True)]
+    if len(selected_scores) == 1:
+        c4.metric("Silhouette score", f"{selected_scores.iloc[0].silhouette:.3f}",
+                  help="Squared Euclidean silhouette on scaled features; higher indicates better separation.")
+    else:
+        st.warning("Expected exactly one chosen K. Rerun job 03.")
 
 # ---------------------------------------------------------------- 2. segment profiles
 st.subheader("Segment profiles")
@@ -158,7 +162,7 @@ with right:
     # Average of all customers for every feature, then each segment relative to
     # it: +0.50 = 50 % above the average customer, -0.50 = 50 % below.
     overall = users_all[feature_keys].mean()
-    relative = profiles.set_index("name")[feature_keys].div(overall).sub(1)
+    relative = profiles.set_index("name")[feature_keys].div(overall.where(overall.ne(0))).sub(1)
     fig = go.Figure(go.Heatmap(
         z=relative.values, x=[FEATURES[f] for f in feature_keys], y=relative.index,
         # Blue = above average, orange = below, white = like the average customer
@@ -169,7 +173,8 @@ with right:
     fig.update_yaxes(autorange="reversed")   # Segment 0 on top
     st.plotly_chart(style(fig), use_container_width=True)
     st.caption("Blue = above the average customer, orange = below. "
-               "+50 % means 50 % higher than the average of all customers.")
+               "Blank cells have a zero overall average. Colours saturate at ±100%. "
+               "Use the actual profiles to name segments after validating real data.")
 
 st.dataframe(
     profiles[["name", "n_users"] + feature_keys], hide_index=True, use_container_width=True,
@@ -197,6 +202,8 @@ with left:
         # all values on that axis are above 0.
         log_x = log_scale and (users[x_col] > 0).all()
         log_y = log_scale and (users[y_col] > 0).all()
+        if log_scale and (not log_x or not log_y):
+            st.caption("Axes containing zero values use a linear scale.")
         fig = px.scatter(users, x=x_col, y=y_col, color="name", color_discrete_map=color_map,
                          category_orders={"name": names}, log_x=log_x, log_y=log_y,
                          hover_data={"user_id": True, "name": False}, opacity=0.6)
@@ -205,8 +212,7 @@ with left:
         fig.update_yaxes(title=FEATURES[y_col], **(log_ticks(users[y_col]) if log_y else {}))
         st.plotly_chart(style(fig, height=420), use_container_width=True)
         st.caption(f"One point per customer ({len(users):,} shown). K-means uses all seven "
-                   "features at once, so segments can overlap when only two are shown. "
-                   "Try Online share on the X axis to separate the two large segments.")
+                   "features at once, so segments can overlap when only two are shown.")
 
 with right:
     st.subheader("Choice of K")
@@ -232,7 +238,7 @@ st.subheader("Customer table")
 if users.empty:
     st.stop()
 
-table = users.sort_values("total_amount", ascending=False)[["user_id", "name"] + feature_keys]
+table = users.sort_values("total_amount", ascending=False)[["user_id", "segment", "name"] + feature_keys]
 st.dataframe(
     table, hide_index=True, use_container_width=True, height=380,
     column_config={
@@ -248,5 +254,5 @@ st.dataframe(
         "n_merchants": st.column_config.NumberColumn("Merchants", format="%d"),
         "active_days": st.column_config.NumberColumn("Active days", format="%d"),
     })
-st.download_button("Download CSV", table.rename(columns={"name": "segment"}).to_csv(index=False),
+st.download_button("Download CSV", table.rename(columns={"name": "segment_label"}).to_csv(index=False),
                    file_name="customer_segments.csv", mime="text/csv")
