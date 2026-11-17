@@ -97,16 +97,18 @@ years = sorted(monthly.year.unique())
 st.sidebar.caption(f"Showing {years[0]}–{years[-1]}" if len(years) > 1 else f"Showing {years[0]}")
 
 # ---------------------------------------------------------------- KPI cards
-# Compare the selected period with the same number of years just before it.
-# Example: selected 2017–2019 (3 years) -> compared with 2014–2016.
+# Compare the selected period with the same number of MONTHS just before it.
+# Example: 2018-2020 in this data is 26 months (2020 has only Jan-Feb), so it is
+# compared with the 26 months before Jan 2018. Comparing with 36 full months
+# would make the change look much too negative.
 first, last = years[0], years[-1]
-span = last - first + 1
-prev_first, prev_last = first - span, first - 1
-prev_rows = monthly_all[monthly_all.year.between(prev_first, prev_last)]
+ordered = monthly_all.reset_index(drop=True)
+sel_idx = ordered.index[ordered.year.isin(years)]
+n_months = len(sel_idx)
+prev_rows = ordered.iloc[max(sel_idx[0] - n_months, 0):sel_idx[0]]
 selected = year_summary(monthly)
-# Only compare if every year of the earlier period exists in the data,
-# otherwise the change would be misleading.
-previous = year_summary(prev_rows) if prev_rows.year.nunique() == span else None
+# Only compare if there are enough earlier months, otherwise the change is misleading.
+previous = year_summary(prev_rows) if len(prev_rows) == n_months else None
 
 
 def delta(key: str) -> str | None:
@@ -114,11 +116,13 @@ def delta(key: str) -> str | None:
     return pct_change(selected[key], previous[key]) if previous else None
 
 
-period = f"{first}–{last}" if span > 1 else str(first)
-prev_period = f"{prev_first}–{prev_last}" if span > 1 else str(prev_first)
+period = f"{first}–{last}" if first != last else str(first)
+if previous:
+    pf, pl = prev_rows.iloc[0], prev_rows.iloc[-1]
+    prev_period = f"{int(pf.year)}-{int(pf.month):02d} to {int(pl.year)}-{int(pl.month):02d}"
 st.subheader("Key figures")
 st.caption(f"Totals for {period}." +
-           (f" Change is compared with {prev_period}." if previous else
+           (f" Change is compared with the {n_months} months before ({prev_period})." if previous else
             " No earlier period to compare with."))
 
 # Four cards side by side
