@@ -85,7 +85,7 @@ not use the log transformation of main's published run. The published segment
 names/results must therefore be revalidated before applying them to this model.
 `segment_k_scores` also includes `n_users, actual_clusters, seed`. Scores are
 exported as CSV under `/bank/analytics/segmentation/silhouette_scores` on HDFS.
-See [LONG_ANALYTICS.md](LONG_ANALYTICS.md) for isolated tests and integration.
+See [ANALYTICS.md](ANALYTICS.md) for isolated tests and integration.
 
 ## Checklists ("done" means all boxes are ticked)
 

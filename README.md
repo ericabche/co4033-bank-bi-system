@@ -231,7 +231,7 @@ The dashboard reloads by itself when you save a file in `dashboard/`.
 > results. This branch retains its validation, tests and HDFS score export.
 > Revalidate K and segment interpretations after running this version; the
 > published main results are not evidence for this branch's model. See
-> [Long's notes](docs/LONG_ANALYTICS.md).
+> [Long's notes](docs/ANALYTICS.md).
  
 - **One row per customer** with seven features: number of transactions, average
   and total amount, online share, number of merchant categories, number of
