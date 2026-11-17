@@ -206,17 +206,21 @@ if not channels_all.empty:
         cliponaxis=False,                                       # so the label is not cut off
         hovertemplate="%{x}: %{y:.3%} (%{customdata[0]:,} frauds)<extra></extra>")
     fig_fraud.update_layout(showlegend=False, bargap=0.45)    # the x-axis already names the channels
-    fig_fraud.update_yaxes(tickformat=".1%")
+    fig_fraud.update_yaxes(tickformat=".2%")
     col_b.markdown("**Fraud rate by channel**")
     col_b.plotly_chart(style(fig_fraud).update_layout(hovermode="closest"),
                        use_container_width=True)
 
-    # Short text insight: how much riskier online payments are than chip payments.
+    # Short text insight: compare online payments with chip payments.
     # Only shown when both channels exist and chip has a fraud rate above zero.
     online = fraud.set_index("channel").fraud_rate
     if {"Online", "Chip"} <= set(online.index) and online["Chip"] > 0:
-        st.caption(f"Online payments are **{online['Online'] / online['Chip']:.0f}×** "
-                   "more likely to be fraud than chip payments.")
+        ratio = online["Online"] / online["Chip"]
+        if ratio >= 1:
+            st.caption(f"Online payments are **{ratio:.1f}×** as likely to be fraud as chip payments.")
+        else:
+            st.caption(f"Online payments are **{1 / ratio:.1f}× less** likely to be fraud than chip payments"
+                       f" ({online['Online']:.2%} vs {online['Chip']:.2%}).")
 
 # ---------------------------------------------------------------- table + export
 # Folded section with the raw monthly numbers, so readers can check the charts
