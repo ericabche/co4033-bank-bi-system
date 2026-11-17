@@ -14,6 +14,7 @@ Layout of the page (top to bottom):
 Interactive features: segment filter, X and Y feature for the scatter plot,
 log scale toggle, minimum number of transactions, CSV download.
 """
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -29,6 +30,17 @@ st.set_page_config(page_title="Bank BI – Segments", page_icon=":bank:", layout
 # every chart on the page.
 BLUE, ORANGE = "#2a78d6", "#eb6834"
 SEGMENT_COLORS = [BLUE, ORANGE, "#1f9e89", "#8a5cd6", "#d4a017", "#6b7280"]
+
+# Names for the segments of the full dataset (K = 3, chosen by the silhouette score).
+# Segments are numbered by total amount (0 = highest), so the numbers are stable.
+# The names only fit K = 3. If the job picks another K, the page falls back to
+# "Segment 0", "Segment 1", ... and these names are not used.
+NAMED_K = 3
+SEGMENT_LABELS = {
+    0: "Heavy online users",       # most transactions per day, online share far above average
+    1: "Core in-store customers",  # large, steady customers who mostly pay in a shop
+    2: "Short-history customers",  # only about 95 active days, against about 4,600 for the others
+}
 
 # Feature name in the data -> label shown on the page
 FEATURES = {
@@ -55,9 +67,22 @@ def style(fig: go.Figure, height: int = 320) -> go.Figure:
     return fig
 
 
-def segment_name(number: int) -> str:
-    """Text label for a segment number. Text makes Plotly use separate colours."""
-    return f"Segment {int(number)}"
+def segment_name(number: int, k: int) -> str:
+    """Text label for a segment, e.g. "0 · Heavy online users".
+
+    Text (not a number) makes Plotly use a separate colour per segment.
+    """
+    number = int(number)
+    if k == NAMED_K and number in SEGMENT_LABELS:
+        return f"{number} · {SEGMENT_LABELS[number]}"
+    return f"Segment {number}"
+
+
+def log_ticks(values: pd.Series) -> dict:
+    """Axis settings so a log axis only shows 10, 100, 1k, 10k ... (no 2, 5, 8 in between)."""
+    low, high = int(np.floor(np.log10(values.min()))), int(np.ceil(np.log10(values.max())))
+    powers = [10 ** e for e in range(low, high + 1)]
+    return dict(tickmode="array", tickvals=powers, ticktext=[f"{v:,.0f}" for v in powers])
 
 
 # ---------------------------------------------------------------- data
@@ -74,8 +99,9 @@ if profiles.empty or users_all.empty:
 k_scores = load("segment_k_scores")    # may be empty with old demo data
 
 profiles = profiles.sort_values("segment").reset_index(drop=True)
-profiles["name"] = profiles.segment.map(segment_name)
-users_all["name"] = users_all.segment.map(segment_name)
+n_segments = len(profiles)
+profiles["name"] = profiles.segment.map(lambda n: segment_name(n, n_segments))
+users_all["name"] = users_all.segment.map(lambda n: segment_name(n, n_segments))
 names = list(profiles.name)
 color_map = {name: SEGMENT_COLORS[i % len(SEGMENT_COLORS)] for i, name in enumerate(names)}
 
@@ -143,7 +169,7 @@ with right:
     fig.update_yaxes(autorange="reversed")   # Segment 0 on top
     st.plotly_chart(style(fig), use_container_width=True)
     st.caption("Blue = above the average customer, orange = below. "
-               "Use this to give each segment a name, e.g. \"frequent online shoppers\".")
+               "+50 % means 50 % higher than the average of all customers.")
 
 st.dataframe(
     profiles[["name", "n_users"] + feature_keys], hide_index=True, use_container_width=True,
@@ -175,11 +201,12 @@ with left:
                          category_orders={"name": names}, log_x=log_x, log_y=log_y,
                          hover_data={"user_id": True, "name": False}, opacity=0.6)
         fig.update_traces(marker=dict(size=6))
-        fig.update_xaxes(title=FEATURES[x_col])
-        fig.update_yaxes(title=FEATURES[y_col])
+        fig.update_xaxes(title=FEATURES[x_col], **(log_ticks(users[x_col]) if log_x else {}))
+        fig.update_yaxes(title=FEATURES[y_col], **(log_ticks(users[y_col]) if log_y else {}))
         st.plotly_chart(style(fig, height=420), use_container_width=True)
         st.caption(f"One point per customer ({len(users):,} shown). K-means uses all seven "
-                   "features at once, so segments can overlap when only two are shown.")
+                   "features at once, so segments can overlap when only two are shown. "
+                   "Try Online share on the X axis to separate the two large segments.")
 
 with right:
     st.subheader("Choice of K")
