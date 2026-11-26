@@ -73,6 +73,9 @@ services:
       - MONGO_URI=mongodb://mongo:27017
       - MONGO_DB=bank_bi
       - STREAMLIT_SERVER_RUN_ON_SAVE=true   # reload the page when a file is saved
+      # AI analyst (dashboard/assistant.py). The key is read from .env (never commit it)
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - ASSISTANT_MODEL=${ASSISTANT_MODEL:-claude-haiku-5-5}
     ports:
       - "8501:8501"
     volumes:
