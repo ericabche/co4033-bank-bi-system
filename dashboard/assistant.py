@@ -8,7 +8,7 @@ How it works
 2. render() shows an "AI analyst" box at the top of the page with an
    "Explain this page" button and a chat.
 3. The question, the chat history and the context are sent to a language model
-   (Claude, via the Anthropic API). The answer is streamed into the page.
+   (Claude, via the Anthropic API). The answer is shown when it is complete.
 
 Only aggregated numbers are sent to the model, never rows about single customers
 or transactions (user_id, card_id).
@@ -41,7 +41,7 @@ except ImportError:          # package missing: the page still works, the box ex
 
 # ---------------------------------------------------------------- settings
 MODEL = os.getenv("ASSISTANT_MODEL", "claude-haiku-5-5")   # fast and cheap is enough here
-MAX_TOKENS = 1000           # upper limit for one answer
+MAX_TOKENS = 4000           # upper limit for one answer (includes any thinking the model does first)
 MAX_HISTORY = 10            # messages from earlier in the chat that are sent again
 MAX_CONTEXT_CHARS = 60_000  # safety limit for the data sent with each question
 
@@ -121,21 +121,28 @@ def _api_key() -> str | None:
 
 @st.cache_resource
 def _client():
-    return anthropic.Anthropic(api_key=_api_key())
+    # timeout and retries: a stalled connection gives an error message, not a half answer
+    return anthropic.Anthropic(api_key=_api_key(), timeout=60.0, max_retries=2)
 
 
-def _stream_answer(system: str, messages: list[dict]):
-    """Yield the answer piece by piece. Errors become a short message instead of a crash."""
+def _get_answer(system: str, messages: list[dict]) -> str:
+    """Ask the model and return the whole answer. Errors become a short message instead of a crash."""
     try:
-        with _client().messages.stream(model=MODEL, max_tokens=MAX_TOKENS,
-                                       system=system, messages=messages) as stream:
-            yield from stream.text_stream
+        response = _client().messages.create(model=MODEL, max_tokens=MAX_TOKENS,
+                                             system=system, messages=messages)
+        text = "".join(block.text for block in response.content if block.type == "text").strip()
+        if response.stop_reason == "max_tokens":
+            text += "\n\n*(The answer was cut off at the length limit. Ask for a shorter answer.)*"
+        # Streamlit reads $...$ as a formula, so a dollar sign must be escaped
+        return text.replace("$", "\\$") or "(no answer)"
     except anthropic.AuthenticationError:
-        yield "The API key was not accepted. Check ANTHROPIC_API_KEY in the .env file."
+        return "The API key was not accepted. Check ANTHROPIC_API_KEY in the .env file."
+    except anthropic.APITimeoutError:
+        return "The AI service did not answer in time. Check the internet connection and try again."
     except anthropic.APIConnectionError:
-        yield "Could not reach the AI service. Check the internet connection and try again."
+        return "Could not reach the AI service. Check the internet connection and try again."
     except anthropic.APIError as error:
-        yield f"The AI service returned an error ({error.__class__.__name__}). Try again in a moment."
+        return f"The AI service returned an error ({error.__class__.__name__}). Try again in a moment."
 
 
 # ---------------------------------------------------------------- UI
@@ -198,5 +205,7 @@ def render(page: str, context: dict, where=None) -> None:
             while recent and recent[0]["role"] != "user":   # the API wants a user message first
                 recent = recent[1:]
             with st.chat_message("assistant"):
-                answer = st.write_stream(_stream_answer(system, recent))
-            history.append({"role": "assistant", "content": answer or "(no answer)"})
+                with st.spinner("Analysing the numbers..."):
+                    answer = _get_answer(system, recent)
+                st.markdown(answer)
+            history.append({"role": "assistant", "content": answer})
