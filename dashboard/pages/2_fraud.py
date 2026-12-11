@@ -19,6 +19,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from db import load, year_filter
+import assistant   # AI analyst box (dashboard/assistant.py)
 
 st.set_page_config(page_title="Bank BI – Fraud", page_icon=":bank:", layout="wide")
 
@@ -52,6 +53,7 @@ def at_threshold(thresholds: pd.DataFrame, value: float) -> pd.Series:
 st.title("Fraud")
 st.caption("How well the fraud model works, and which transactions it rates as high risk. "
            "The model is tested on transactions from 2018 and later, which it has never seen.")
+ai_slot = assistant.slot()   # filled at the end of the page, when all numbers are known
 
 # One row with the evaluation of the main model (GBT). Stop if the job has not run yet.
 metrics_df = load("fraud_metrics")
@@ -178,41 +180,112 @@ if not models.empty:
 
 # ---------------------------------------------------------------- 5. high-risk table
 st.subheader("High-risk transactions")
-if alerts.empty:
-    st.stop()
-
-flagged = alerts[(alerts.score >= threshold)
-                 & alerts.channel.isin(chosen_channels)
-                 & (alerts.amount.abs() >= min_amount)]
-if only_fraud:
-    flagged = flagged[flagged.is_fraud == 1]
-flagged = flagged.sort_values("score", ascending=False)
+flagged = pd.DataFrame()   # stays empty when there are no alerts (used by the AI analyst below)
+if not alerts.empty:
+    flagged = alerts[(alerts.score >= threshold)
+                     & alerts.channel.isin(chosen_channels)
+                     & (alerts.amount.abs() >= min_amount)]
+    if only_fraud:
+        flagged = flagged[flagged.is_fraud == 1]
+    flagged = flagged.sort_values("score", ascending=False)
 
 if flagged.empty:
-    st.info("No transactions match the filters. Lower the threshold or widen the filters.")
-    st.stop()
+    if not alerts.empty:
+        st.info("No transactions match the filters. Lower the threshold or widen the filters.")
+else:
+    n_real = int(flagged.is_fraud.sum())
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Flagged transactions", f"{len(flagged):,}")
+    k2.metric("Confirmed fraud among them", f"{n_real:,} ({n_real / len(flagged):.1%})")
+    k3.metric("Amount at risk (USD)", f"${flagged.amount.abs().sum():,.0f}")
 
-n_real = int(flagged.is_fraud.sum())
-k1, k2, k3 = st.columns(3)
-k1.metric("Flagged transactions", f"{len(flagged):,}")
-k2.metric("Confirmed fraud among them", f"{n_real:,} ({n_real / len(flagged):.1%})")
-k3.metric("Amount at risk (USD)", f"${flagged.amount.abs().sum():,.0f}")
+    table = flagged[["ts", "user_id", "card_id", "amount", "channel", "mcc", "state", "score", "label"]]
+    st.dataframe(
+        table, hide_index=True, use_container_width=True, height=420,
+        column_config={
+            "ts": st.column_config.DatetimeColumn("Time", format="YYYY-MM-DD HH:mm"),
+            "user_id": "User",
+            "card_id": "Card",
+            "amount": st.column_config.NumberColumn("Amount (USD)", format="$%.2f"),
+            "channel": "Channel",
+            "mcc": "MCC",
+            "state": "State",
+            # Bar from 0 to 1 so high scores stand out without reading the number
+            "score": st.column_config.ProgressColumn("Risk score", format="%.3f",
+                                                     min_value=0.0, max_value=1.0),
+            "label": "Actual",
+        })
+    st.download_button("Download CSV", table.to_csv(index=False),
+                       file_name=f"fraud_alerts_threshold_{threshold:.2f}.csv", mime="text/csv")
 
-table = flagged[["ts", "user_id", "card_id", "amount", "channel", "mcc", "state", "score", "label"]]
-st.dataframe(
-    table, hide_index=True, use_container_width=True, height=420,
-    column_config={
-        "ts": st.column_config.DatetimeColumn("Time", format="YYYY-MM-DD HH:mm"),
-        "user_id": "User",
-        "card_id": "Card",
-        "amount": st.column_config.NumberColumn("Amount (USD)", format="$%.2f"),
-        "channel": "Channel",
-        "mcc": "MCC",
-        "state": "State",
-        # Bar from 0 to 1 so high scores stand out without reading the number
-        "score": st.column_config.ProgressColumn("Risk score", format="%.3f",
-                                                 min_value=0.0, max_value=1.0),
-        "label": "Actual",
-    })
-st.download_button("Download CSV", table.to_csv(index=False),
-                   file_name=f"fraud_alerts_threshold_{threshold:.2f}.csv", mime="text/csv")
+# ---------------------------------------------------------------- AI analyst
+# Everything the page shows, with the current filters, for the AI analyst box at the top.
+# Only totals are sent, never single transactions (user_id, card_id).
+# Warnings are calculated here, so the language model does not have to judge the numbers itself.
+n_fraud_test = int(row.tp + row.fn)   # all fraud in the test set (caught + missed)
+quality = []
+if n_fraud_test < 30:
+    quality.append(f"The test set has only {n_fraud_test} fraud cases. Precision, recall and "
+                   "AUC are very uncertain; one more or one fewer catch changes them a lot. "
+                   "This looks like a run on sample data, not the full dataset.")
+if metrics.auc < 0.6:
+    quality.append(f"The main model (GBT) has ROC-AUC {metrics.auc:.3f}. 0.5 is random guessing, "
+                   "so this model is close to useless for ranking fraud.")
+if row.precision < 0.01 and (row.tp + row.fp) > 0:
+    quality.append(f"Precision is {row.precision:.1%}: fewer than 1 in 100 alerts is real fraud, "
+                   "so almost all analyst time would go to false alarms.")
+
+ai_context = {
+    "page_description": "Fraud model quality (gradient-boosted trees, GBT) on a time-based test "
+                        "set (2018 and later), the risk threshold, and the high-risk transactions. "
+                        "A transaction is flagged when its score is at or above the threshold.",
+    "filters": {"risk_threshold": threshold,
+                "years": sorted(alerts.year.unique()) if not alerts.empty else None,
+                "channels": chosen_channels if not alerts.empty else None,
+                "minimum_amount_usd": min_amount if not alerts.empty else None,
+                "confirmed_fraud_only": only_fraud if not alerts.empty else None},
+    "main_model_GBT": {"roc_auc": metrics.auc, "pr_auc": metrics.pr_auc,
+                       "best_f1_threshold": metrics.threshold},
+    "at_selected_threshold": {"threshold": float(row.threshold) if "threshold" in row else threshold,
+                              "precision": row.precision, "recall": row.recall,
+                              "fraud_caught": int(row.tp), "false_alarms": int(row.fp),
+                              "fraud_missed": int(row.fn)},
+    "fraud_cases_in_test_set": n_fraud_test,
+    "data_quality": quality,
+}
+if not thresholds.empty:
+    # Precision and recall at every 0.1, so the model can talk about the trade-off
+    steps = thresholds[(thresholds.threshold * 100).round().astype(int) % 10 == 0]
+    ai_context["threshold_curve"] = assistant.records(
+        steps, ["threshold", "precision", "recall", "tp", "fp", "fn"])
+if not models.empty:
+    ranked = models.sort_values("pr_auc", ascending=False)
+    ai_context["model_comparison_each_at_own_best_f1_threshold"] = assistant.records(
+        ranked, ["model", "auc", "pr_auc", "threshold", "precision", "recall", "tp", "fp", "fn"])
+    best_model = ranked.iloc[0].model
+    ai_context["best_model_by_pr_auc"] = best_model
+    if "gbt" not in str(best_model).lower() and "gradient" not in str(best_model).lower():
+        quality.append(f"{best_model} beats GBT on PR-AUC, but the KPI cards at the top show GBT.")
+if not alerts.empty:
+    ai_context["stored_high_risk_transactions"] = {
+        "note": f"Only the {len(alerts_all):,} test transactions with the highest scores are stored.",
+        "count_after_year_filter": len(alerts),
+        "confirmed_fraud": int(alerts.is_fraud.sum()),
+        "median_score_fraud": alerts[alerts.is_fraud == 1].score.median(),
+        "median_score_not_fraud": alerts[alerts.is_fraud == 0].score.median(),
+    }
+if not flagged.empty:
+    by_channel = flagged.groupby("channel").agg(flagged=("score", "size"), fraud=("is_fraud", "sum"),
+                                                amount_usd=("amount", lambda a: a.abs().sum()))
+    by_mcc = flagged.groupby("mcc").agg(flagged=("score", "size"), fraud=("is_fraud", "sum"))
+    ai_context["high_risk_table_as_shown"] = {
+        "flagged_transactions": len(flagged),
+        "confirmed_fraud": int(flagged.is_fraud.sum()),
+        "confirmed_share": f"{flagged.is_fraud.mean():.1%}",
+        "amount_at_risk_usd": f"${flagged.amount.abs().sum():,.0f}",
+        "by_channel": assistant.records(by_channel.reset_index()),
+        "top_merchant_categories": assistant.records(
+            by_mcc.sort_values("flagged", ascending=False).head(5).reset_index()),
+    }
+
+assistant.render("fraud", ai_context, ai_slot)

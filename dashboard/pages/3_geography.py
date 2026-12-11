@@ -20,6 +20,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from db import load, year_filter
+import assistant   # AI analyst box (dashboard/assistant.py)
 
 st.set_page_config(page_title="Bank BI – Geography", page_icon=":bank:", layout="wide")
 
@@ -110,6 +111,7 @@ def top_bar(df: pd.DataFrame, label_col: str, top_n: int) -> go.Figure:
 st.title("Geography")
 st.caption("Where the card is used: US states, online and abroad, and which merchant "
            "categories the money goes to. Refunds are left out.")
+ai_slot = assistant.slot()   # filled at the end of the page, when all numbers are known
 
 # Stop if job 02 has not run yet (load() shows a warning)
 states_all = load("geo_state")
@@ -243,3 +245,55 @@ st.dataframe(
     })
 st.download_button("Download CSV", table.to_csv(index=False),
                    file_name="geography_by_state.csv", mime="text/csv")
+# ---------------------------------------------------------------- AI analyst
+# Everything the page shows, with the current filters, for the AI analyst box at the top.
+# Warnings are calculated here, so the language model does not have to judge the numbers itself.
+place_columns = ["state", "type", "n_transactions", "total_amount", "n_fraud", "fraud_rate"]
+n_fraud_total = int(states.n_fraud.sum())
+quality = []
+if n_fraud_total < 100:
+    quality.append(f"Only {n_fraud_total} fraud cases in total. Fraud counts and rates per state "
+                   "or category are too small to compare; differences are mostly chance.")
+if n_total < 1_000_000:
+    quality.append(f"Only {n_total:,.0f} transactions. The full dataset has about 24 million, "
+                   "so this is probably sample or demo data.")
+if not us.empty and us.n_transactions.max() < 1.2 * us.nlargest(min(10, len(us)), "n_transactions").n_transactions.min():
+    quality.append("The top US states have almost the same number of transactions (less than 20 % "
+                   "apart), so their ranking says little.")
+if share.get("Abroad", 0) == 0:
+    quality.append("There are no transactions abroad in the selected data.")
+
+ai_context = {
+    "page_description": "Where the cards are used (US states in-store, online, abroad) and in "
+                        "which merchant categories. Refunds are left out.",
+    "filters": {"years": chosen_years, "measure": measure, "show_top": top_n,
+                "minimum_transactions_for_fraud_rate": min_tx},
+    "key_numbers_as_shown": {
+        "top_state": [top_state.state, f"{top_state.n_transactions / n_total:.1%} of transactions"]
+                     if not us.empty else None,
+        "US in-store": f"{share.get('US in-store', 0):.1%}",
+        "Online": f"{share.get('Online', 0):.1%}",
+        "Abroad": f"{share.get('Abroad', 0):.2%}",
+    },
+    "transactions_total": n_total,
+    "fraud_cases_total": n_fraud_total,
+    "fraud_by_place_type": assistant.records(
+        totals(states, "type"), ["type", "n_transactions", "n_fraud", "fraud_rate"]),
+    f"top_{top_n}_us_states_by_{column}": assistant.records(
+        us_shown.nlargest(top_n, column), place_columns),
+    "data_quality": quality,
+}
+if not abroad.empty:
+    ai_context[f"top_{top_n}_countries_by_{column}"] = assistant.records(
+        abroad.nlargest(top_n, column), place_columns)
+if not mcc_all.empty:
+    ai_context[f"top_{top_n}_merchant_categories_by_{column}"] = assistant.records(
+        mcc_shown.nlargest(top_n, column),
+        ["category", "n_transactions", "total_amount", "avg_amount", "n_fraud", "fraud_rate"])
+    spread = mcc.n_transactions.max() / max(mcc.n_transactions.min(), 1)
+    if spread < 1.2:
+        quality.append("All merchant categories have almost the same number of transactions "
+                       "(less than 20 % apart). That is unusual for real card data and suggests "
+                       "generated test data; the category ranking says little.")
+
+assistant.render("geography", ai_context, ai_slot)

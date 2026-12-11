@@ -145,6 +145,7 @@ co4033-bank-bi-system/
 ├── dashboard/               Streamlit app
 │   ├── overview.py          page 1: Overview (start page)
 │   ├── db.py                shared MongoDB connection
+│   ├── assistant.py         AI analyst box used by every page
 │   ├── seed_demo_data.py    fills MongoDB with fake data for building pages
 │   └── pages/
 │       ├── 1_segments.py    page 2: Segments
@@ -213,6 +214,32 @@ docker compose exec dashboard python seed_demo_data.py
  
 The dashboard reloads by itself when you save a file in `dashboard/`.
  
+## AI analyst (chatbot)
+
+Every dashboard page has an **AI analyst** box under the title. "Explain this page"
+gives a short analysis of what the page shows with the current filters; the chat
+answers follow-up questions. Answers follow four parts: *what the numbers show*,
+*possible reasons* (marked as hypotheses), *what we should do* and *how sure we are*.
+
+How it works (`dashboard/assistant.py`):
+
+- Each page collects the aggregated numbers it shows into a small context
+  (no `user_id` or `card_id` is ever sent).
+- Changes, ratios and **data-quality warnings** are calculated in Python, not by the
+  language model, e.g. "only 13 fraud cases in the test set", "ROC-AUC close to 0.5",
+  "segments hardly differ on online share", "a segment name is not supported by the numbers".
+- The context and the question go to Claude through the Anthropic API, and the answer
+  is streamed into the page. The model is told to use only numbers from the context.
+
+Setup:
+
+```bash
+cp .env.example .env            # then put your key in .env
+docker compose up -d --build    # installs the anthropic package and passes the key
+```
+
+Without a key the box shows a short message and the rest of the dashboard works as before.
+
 ## Testing
  
 ```bash

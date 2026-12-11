@@ -17,6 +17,7 @@ import streamlit as st
 #   load(collection)      -> MongoDB collection as a pandas DataFrame
 #   year_filter(df, key)  -> adds a year selector to the sidebar and filters df
 from db import load, year_filter
+import assistant   # AI analyst box (dashboard/assistant.py)
 
 # Browser tab title and icon. "wide" uses the full width of the screen.
 st.set_page_config(page_title="Bank BI – Overview", page_icon=":bank:", layout="wide")
@@ -81,6 +82,7 @@ def style(fig: go.Figure, height: int = 340) -> go.Figure:
 # ---------------------------------------------------------------- header
 st.title("Overview")
 st.caption("Card transaction activity, fraud and payment channels over time.")
+ai_slot = assistant.slot()   # filled at the end of the page, when all numbers are known
 
 # One row per year and month, made by jobs/02_descriptive.py.
 # If the collection is empty, load() shows a warning and we stop the page here.
@@ -244,3 +246,61 @@ with st.expander("Monthly figures (table)"):
     # File name includes the selected years, e.g. overview_2017-2019.csv
     st.download_button("Download CSV", table.to_csv(index=False),
                        file_name=f"overview_{years[0]}-{years[-1]}.csv", mime="text/csv")
+# ---------------------------------------------------------------- AI analyst
+# Everything the page shows, with the current filters, for the AI analyst box at the top.
+# Changes and warnings are calculated here, so the language model does not have to do maths.
+n_fraud_selected = int(monthly.n_fraud.sum())
+quality = []
+if n_fraud_selected < 100:
+    quality.append(f"Only {n_fraud_selected} fraud cases in the selected period: changes in the "
+                   "fraud rate can easily be random noise.")
+if monthly.n_fraud.median() < 10:
+    quality.append("Most months have fewer than 10 fraud cases, so the monthly fraud-rate line "
+                   "mostly shows random ups and downs.")
+if previous is None:
+    quality.append("There is no earlier period of the same length, so no change can be shown.")
+if selected["n"] < 1_000_000:
+    quality.append(f"Only {selected['n']:,.0f} transactions in the selected period. The full "
+                   "dataset has about 24 million (about 2.5 million a year), so this is probably "
+                   "sample or demo data. Do not draw business conclusions from it.")
+
+# Average volume per calendar month (1-12), relative to the average month: shows seasonality
+by_month = monthly.groupby("month").total_amount.mean()
+seasonality = (by_month / by_month.mean() - 1).round(3).to_dict()
+
+ai_context = {
+    "page_description": "Monthly KPIs for card transactions. The KPI cards compare the selected "
+                        "years with the same number of months just before them.",
+    "filters": {"years": years, "trend_measure": metric_label, "three_month_average": smooth},
+    "kpi_cards_as_shown": {
+        "period": period,
+        "compared_with": prev_period if previous else None,
+        "Transactions": [f"{selected['n']:,.0f}", delta("n")],
+        "Total volume (USD)": [f"${selected['amount']:,.0f}", delta("amount")],
+        "Average amount (USD)": [f"${selected['avg']:,.2f}", delta("avg")],
+        "Fraud rate": [f"{selected['fraud_rate']:.3%}", delta("fraud_rate")],
+    },
+    "fraud_cases_selected_period": n_fraud_selected,
+    "fraud_cases_previous_period": int(prev_rows.n_fraud.sum()) if previous else None,
+    "trend_chart": {"measure": metric_label,
+                    "highest_month": f"{best.date:%B %Y}",
+                    "highest_value": fmt.format(best[column]),
+                    "lowest_month": f"{trend.loc[trend[column].idxmin()].date:%B %Y}",
+                    "lowest_value": fmt.format(trend[column].min())},
+    "volume_by_calendar_month_vs_average_month": seasonality,
+    "monthly": assistant.records(monthly, ["year", "month", "n_transactions", "total_amount",
+                                           "avg_amount", "active_users", "n_fraud", "fraud_rate"]),
+    "data_quality": quality,
+}
+if not channels_all.empty:
+    ai_context["channel_share_by_year"] = assistant.records(
+        share, ["year", "channel", "n_transactions", "share"])
+    ai_context["fraud_by_channel"] = assistant.records(
+        fraud, ["channel", "n_transactions", "n_fraud", "fraud_rate"])
+    if {"Online", "Chip"} <= set(online.index) and online["Chip"] > 0:
+        ai_context["online_vs_chip_fraud_rate_ratio"] = round(online["Online"] / online["Chip"], 2)
+    if fraud.n_fraud.min() < 30:
+        quality.append("At least one channel has fewer than 30 fraud cases, so the fraud rate "
+                       "per channel is uncertain.")
+
+assistant.render("overview", ai_context, ai_slot)

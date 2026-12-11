@@ -21,6 +21,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from db import load
+import assistant   # AI analyst box (dashboard/assistant.py)
 
 st.set_page_config(page_title="Bank BI – Segments", page_icon=":bank:", layout="wide")
 
@@ -40,6 +41,14 @@ SEGMENT_LABELS = {
     0: "Heavy online users",       # most transactions per day, online share far above average
     1: "Core in-store customers",  # large, steady customers who mostly pay in a shop
     2: "Short-history customers",  # only about 95 active days, against about 4,600 for the others
+}
+
+# What each name promises, as (feature, minimum difference from the average customer).
+# The AI analyst warns when the current numbers do not support a name,
+# e.g. after the job has run on other data.
+LABEL_CHECKS = {
+    0: ("online_share", 0.20),    # online share at least 20 % above average
+    2: ("active_days", -0.50),    # active days at least 50 % below average
 }
 
 # Feature name in the data -> label shown on the page
@@ -90,6 +99,7 @@ st.title("Segments")
 st.caption("Customers grouped by how they use their cards. K-means puts customers with "
            "similar behaviour in the same segment. Segment 0 spends the most in total, "
            "the last segment the least.")
+ai_slot = assistant.slot()   # filled at the end of the page, when all numbers are known
 
 # Stop if the job has not run yet (load() shows a warning)
 profiles = load("segment_profiles")
@@ -230,23 +240,80 @@ with right:
 # ---------------------------------------------------------------- 5. customer table
 st.subheader("Customer table")
 if users.empty:
-    st.stop()
+    st.info("No customers match the filters.")
+else:
+    table = users.sort_values("total_amount", ascending=False)[["user_id", "name"] + feature_keys]
+    st.dataframe(
+        table, hide_index=True, use_container_width=True, height=380,
+        column_config={
+            "user_id": "User",
+            "name": "Segment",
+            "n_tx": st.column_config.NumberColumn("Transactions", format="%d"),
+            "avg_amount": st.column_config.NumberColumn("Average amount (USD)", format="$%.2f"),
+            "total_amount": st.column_config.NumberColumn("Total amount (USD)", format="$%.0f"),
+            # Bar from 0 to 1 so online-heavy customers stand out
+            "online_share": st.column_config.ProgressColumn("Online share", format="%.2f",
+                                                            min_value=0.0, max_value=1.0),
+            "n_categories": st.column_config.NumberColumn("Categories", format="%d"),
+            "n_merchants": st.column_config.NumberColumn("Merchants", format="%d"),
+            "active_days": st.column_config.NumberColumn("Active days", format="%d"),
+        })
+    st.download_button("Download CSV", table.rename(columns={"name": "segment"}).to_csv(index=False),
+                       file_name="customer_segments.csv", mime="text/csv")
 
-table = users.sort_values("total_amount", ascending=False)[["user_id", "name"] + feature_keys]
-st.dataframe(
-    table, hide_index=True, use_container_width=True, height=380,
-    column_config={
-        "user_id": "User",
-        "name": "Segment",
-        "n_tx": st.column_config.NumberColumn("Transactions", format="%d"),
-        "avg_amount": st.column_config.NumberColumn("Average amount (USD)", format="$%.2f"),
-        "total_amount": st.column_config.NumberColumn("Total amount (USD)", format="$%.0f"),
-        # Bar from 0 to 1 so online-heavy customers stand out
-        "online_share": st.column_config.ProgressColumn("Online share", format="%.2f",
-                                                        min_value=0.0, max_value=1.0),
-        "n_categories": st.column_config.NumberColumn("Categories", format="%d"),
-        "n_merchants": st.column_config.NumberColumn("Merchants", format="%d"),
-        "active_days": st.column_config.NumberColumn("Active days", format="%d"),
-    })
-st.download_button("Download CSV", table.rename(columns={"name": "segment"}).to_csv(index=False),
-                   file_name="customer_segments.csv", mime="text/csv")
+# ---------------------------------------------------------------- AI analyst
+# Everything the page shows, with the current filters, for the AI analyst box at the top.
+# Only segment averages are sent, never single customers.
+# Warnings are calculated here, so the language model does not have to judge the numbers itself.
+quality = []
+silhouette = None
+if not k_scores.empty and "chosen" in k_scores:
+    silhouette = float(k_scores[k_scores.chosen].iloc[0].silhouette)
+    if silhouette < 0.25:
+        quality.append(f"Silhouette {silhouette:.3f} is below 0.25: there are hardly any real groups; "
+                       "the segments are mostly an arbitrary split of one cloud of customers.")
+    elif silhouette < 0.5:
+        quality.append(f"Silhouette {silhouette:.3f} (0.25-0.5): the segments overlap a lot; "
+                       "treat them as rough groups, not clear customer types.")
+
+# Features where no segment is more than 5 % away from the average customer
+flat = [FEATURES[f] for f in feature_keys if relative[f].abs().max() < 0.05]
+if flat:
+    quality.append("The segments hardly differ (all within 5 % of the average customer) on: "
+                   + ", ".join(flat) + ". Do not explain differences in these features.")
+
+# Does each segment name still fit the numbers?
+if n_segments == NAMED_K:
+    for number, (feature, needed) in LABEL_CHECKS.items():
+        name = segment_name(number, n_segments)
+        if name in relative.index:
+            actual = relative.loc[name, feature]
+            if (needed > 0 and actual < needed) or (needed < 0 and actual > needed):
+                quality.append(f"The name '{name}' is not supported by the current numbers: "
+                               f"{FEATURES[feature]} is {actual:+.0%} vs. the average customer "
+                               f"(the name assumes at least {needed:+.0%}).")
+if len(users_all) < 1500:
+    quality.append(f"Only {len(users_all):,} customers. The full dataset has 2,000, so this is "
+                   "probably sample or demo data.")
+
+ai_context = {
+    "page_description": "K-means customer segments built from seven features per customer. "
+                        "Segment 0 has the highest average total amount, the last segment the lowest.",
+    "filters": {"segments": chosen or names, "minimum_transactions_per_customer": min_tx,
+                "scatter_x": FEATURES[x_col], "scatter_y": FEATURES[y_col], "log_scale": log_scale},
+    "customers_total": len(users_all),
+    "customers_shown_after_filters": len(users),
+    "number_of_segments_K": n_segments,
+    "silhouette_of_chosen_K": silhouette,
+    "silhouette_by_K": assistant.records(k_scores, ["k", "silhouette", "chosen"])
+                       if not k_scores.empty else [],
+    "largest_segment": {"name": largest["name"], "customers": int(largest.n_users),
+                        "share": f"{largest.n_users / profiles.n_users.sum():.0%}"},
+    "segment_profiles_averages": assistant.records(profiles, ["name", "n_users"] + feature_keys),
+    "difference_from_average_customer": {
+        name: {FEATURES[f]: f"{v:+.0%}" for f, v in row.items()}
+        for name, row in relative.iterrows()},
+    "data_quality": quality,
+}
+
+assistant.render("segments", ai_context, ai_slot)
