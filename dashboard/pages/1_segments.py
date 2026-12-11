@@ -98,7 +98,7 @@ def log_ticks(values: pd.Series) -> dict:
 st.title("Segments")
 st.caption("Customers grouped by how they use their cards. K-means puts customers with "
            "similar behaviour in the same segment. Segment 0 spends the most in total, "
-           "the last segment the least.")
+           "the last segment the least. For: marketing and product teams.")
 ai_slot = assistant.slot()   # filled at the end of the page, when all numbers are known
 
 # Stop if the job has not run yet (load() shows a warning)
@@ -194,6 +194,29 @@ st.dataframe(
         "n_merchants": st.column_config.NumberColumn("Avg. merchants", format="%.0f"),
         "active_days": st.column_config.NumberColumn("Avg. active days", format="%.0f"),
     })
+
+# ---------------------------------------------------------------- 2b. what the bank can do
+# For business users: one card per segment with who they are and a suggested action.
+# The text is a suggestion to discuss, not a result of the analysis.
+SEGMENT_ACTIONS = {
+    "Heavy online users": ("{online:.0%} of their payments are online, far more than other customers.",
+                           "Offer safe online-payment features and watch online fraud closely."),
+    "Core in-store customers": ("The largest, steady group. They mostly pay in shops.",
+                                "Keep them: reward everyday shop purchases."),
+    "Short-history customers": ("Only about {days:.0f} active days in the data.",
+                                "Welcome and activation offers. Do not judge them yet: there is too little data."),
+}
+st.subheader("What the bank can do with the segments")
+action_cols = st.columns(len(profiles))
+for col, (_, seg) in zip(action_cols, profiles.iterrows()):
+    base = seg["name"].split("·", 1)[-1].strip()
+    who, action = SEGMENT_ACTIONS.get(base, ("", ""))
+    with col.container(border=True):
+        st.markdown(f"**{seg['name']}**")
+        st.caption(f"{int(seg.n_users):,} customers ({seg.n_users / profiles.n_users.sum():.0%})")
+        if who:
+            st.write(who.format(online=seg.online_share, days=seg.active_days))
+            st.markdown(f"**Action:** {action}")
 
 # ---------------------------------------------------------------- 3 + 4. scatter and choice of K
 left, right = st.columns([2, 1])

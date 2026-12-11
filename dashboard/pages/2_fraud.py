@@ -44,6 +44,13 @@ def style(fig: go.Figure, height: int = 320) -> go.Figure:
     return fig
 
 
+def f1_of(precision, recall):
+    """F1 score: the balance between precision and recall (0 to 1, higher is better)."""
+    total = precision + recall
+    return (2 * precision * recall / total).where(total > 0, 0.0) if hasattr(total, "where") \
+        else (2 * precision * recall / total if total > 0 else 0.0)
+
+
 def at_threshold(thresholds: pd.DataFrame, value: float) -> pd.Series:
     """The row of fraud_thresholds that is closest to the chosen threshold."""
     return thresholds.loc[(thresholds.threshold - value).abs().idxmin()]
@@ -52,7 +59,8 @@ def at_threshold(thresholds: pd.DataFrame, value: float) -> pd.Series:
 # ---------------------------------------------------------------- data
 st.title("Fraud")
 st.caption("How well the fraud model works, and which transactions it rates as high risk. "
-           "The model is tested on transactions from 2018 and later, which it has never seen.")
+           "The model is tested on transactions from 2018 and later, which it has never seen. "
+           "The threshold is chosen on 2017 data, not on the test set. For: fraud analysts.")
 ai_slot = assistant.slot()   # filled at the end of the page, when all numbers are known
 
 # One row with the evaluation of the main model (GBT). Stop if the job has not run yet.
@@ -66,6 +74,9 @@ thresholds = load("fraud_thresholds")   # may be empty with demo data
 models = load("fraud_models")           # may be empty with demo data
 if not thresholds.empty:
     thresholds = thresholds.sort_values("threshold").reset_index(drop=True)
+    thresholds["f1"] = f1_of(thresholds.precision, thresholds.recall)
+if not models.empty:
+    models["f1"] = f1_of(models.precision, models.recall)
 
 # ---------------------------------------------------------------- sidebar filters
 st.sidebar.header("Filters")
@@ -107,16 +118,22 @@ c3.metric("Precision", f"{row.precision:.1%}",
 c4.metric("Recall", f"{row.recall:.1%}",
           help="Of all real fraud, the share the model catches.")
 
-c5, c6, c7, _ = st.columns(4)
+c5, c6, c7, c8 = st.columns(4)
 c5.metric("Fraud caught", f"{int(row.tp):,}")
 c6.metric("False alarms", f"{int(row.fp):,}")
 c7.metric("Fraud missed", f"{int(row.fn):,}")
+row_f1 = float(f1_of(row.precision, row.recall))
+c8.metric("F1 score", f"{row_f1:.3f}",
+          help="One number for the balance between precision and recall: "
+               "2 × precision × recall / (precision + recall). "
+               "It is high only when both are high. The slider starts at the threshold "
+               "with the best F1 score, chosen on the 2017 validation data.")
 
 # ---------------------------------------------------------------- 2 + 3. charts
 left, right = st.columns(2)
 
 with left:
-    st.markdown("**Precision and recall by threshold**")
+    st.markdown("**Precision, recall and F1 score by threshold**")
     if thresholds.empty:
         st.info("No threshold table yet (collection `fraud_thresholds`).")
     else:
@@ -127,6 +144,9 @@ with left:
         fig.add_scatter(x=thresholds.threshold, y=thresholds.recall, name="Recall",
                         mode="lines", line=dict(color=ORANGE, width=2),
                         hovertemplate="%{y:.1%}<extra>Recall</extra>")
+        fig.add_scatter(x=thresholds.threshold, y=thresholds.f1, name="F1 score",
+                        mode="lines", line=dict(color="#555555", width=2, dash="dash"),
+                        hovertemplate="%{y:.1%}<extra>F1 score</extra>")
         # Grey dotted line: the threshold chosen with the slider
         fig.add_vline(x=threshold, line=dict(color="gray", width=1, dash="dot"),
                       annotation_text=f"{threshold:.2f}", annotation_position="top")
@@ -135,7 +155,7 @@ with left:
         fig.update_yaxes(title=None, tickformat=".0%", range=[0, 1.02])
         st.plotly_chart(style(fig), use_container_width=True)
         st.caption("Moving the threshold up raises precision (fewer false alarms) "
-                   "and lowers recall (more fraud missed).")
+                   "and lowers recall (more fraud missed). F1 is highest where the two balance.")
 
 with right:
     st.markdown("**Score distribution of high-risk transactions**")
@@ -160,14 +180,15 @@ if not models.empty:
     # Each model is shown at its own best-F1 threshold (set in 04_fraud_model.py),
     # so the threshold is a column in the table instead of one number here.
     st.caption("Both models are trained on the same data and tested on the same test set. "
-               "Each model is shown at the threshold with its best F1 score. "
-               "The first row is the best PR-AUC.")
+               "Each model is shown at the threshold with its best F1 score on the 2017 "
+               "validation data. The first row is the best PR-AUC.")
     st.dataframe(
         models.sort_values("pr_auc", ascending=False)[
-            ["model", "auc", "pr_auc", "threshold", "precision", "recall", "tp", "fp", "fn"]],
+            ["model", "auc", "pr_auc", "threshold", "precision", "recall", "f1", "tp", "fp", "fn"]],
         hide_index=True, use_container_width=True,
         column_config={
             "model": "Model",
+            "f1": st.column_config.NumberColumn("F1 score", format="%.3f"),
             "auc": st.column_config.NumberColumn("ROC-AUC", format="%.3f"),
             "pr_auc": st.column_config.NumberColumn("PR-AUC", format="%.3f"),
             "threshold": st.column_config.NumberColumn("Threshold", format="%.2f"),
@@ -177,6 +198,50 @@ if not models.empty:
             "fp": st.column_config.NumberColumn("False alarms", format="%d"),
             "fn": st.column_config.NumberColumn("Fraud missed", format="%d"),
         })
+
+# ---------------------------------------------------------------- 4a. rare fraud, in plain words
+with st.expander("How the model handles rare fraud (class imbalance)"):
+    st.markdown(
+        "**The problem:** fraud is very rare, about 1 in 1,000 transactions. A model that says "
+        "\"no fraud\" every time would be right 99.9 % of the time and still useless.\n\n"
+        "**What we do:**\n"
+        "- **Sampling in training:** we keep every fraud and only some normal transactions. "
+        "This makes training much faster and helps the model see enough fraud.\n"
+        "- **Weights:** every fraud counts more than a normal transaction, so the two groups "
+        "count equally.\n"
+        "- **An honest test:** the test set is never sampled. It has the real, rare fraud, "
+        "so the numbers on this page show what would happen in real use.\n"
+        "- **The right numbers:** we look at PR-AUC, precision, recall and F1, not accuracy. "
+        "Accuracy would look great even for a useless model.\n\n"
+        "**A side effect:** sampling and weights push all scores up, so the best threshold is "
+        "high (close to 1) and not 0.5.")
+
+# ---------------------------------------------------------------- 4b. effect of the sampling ratio
+# Only shown when the experiment has been run (see the top of jobs/04_fraud_model.py).
+experiment = load("fraud_ratio_experiment", warn=False)
+if not experiment.empty:
+    with st.expander("Effect of the sampling ratio (non-fraud rows per fraud row in training)"):
+        experiment = (experiment.drop_duplicates("neg_per_fraud", keep="last")
+                      .sort_values("neg_per_fraud").reset_index(drop=True))
+        st.caption("Training keeps all frauds and only some non-frauds. Here the ratio is changed, "
+                   "while the test set stays the same (all transactions from 2018 and later). "
+                   "A very large ratio means all non-frauds are used.")
+        st.dataframe(
+            experiment[["neg_per_fraud", "train_rows", "auc", "pr_auc", "threshold",
+                        "precision", "recall", "tp", "fp", "fn"]],
+            hide_index=True, use_container_width=True,
+            column_config={
+                "neg_per_fraud": st.column_config.NumberColumn("Non-fraud per fraud", format="%d"),
+                "train_rows": st.column_config.NumberColumn("Training rows", format="%d"),
+                "auc": st.column_config.NumberColumn("ROC-AUC", format="%.3f"),
+                "pr_auc": st.column_config.NumberColumn("PR-AUC", format="%.3f"),
+                "threshold": st.column_config.NumberColumn("Threshold", format="%.2f"),
+                "precision": st.column_config.NumberColumn("Precision", format="%.3f"),
+                "recall": st.column_config.NumberColumn("Recall", format="%.3f"),
+                "tp": st.column_config.NumberColumn("Fraud caught", format="%d"),
+                "fp": st.column_config.NumberColumn("False alarms", format="%d"),
+                "fn": st.column_config.NumberColumn("Fraud missed", format="%d"),
+            })
 
 # ---------------------------------------------------------------- 5. high-risk table
 st.subheader("High-risk transactions")
@@ -261,11 +326,14 @@ if not thresholds.empty:
 if not models.empty:
     ranked = models.sort_values("pr_auc", ascending=False)
     ai_context["model_comparison_each_at_own_best_f1_threshold"] = assistant.records(
-        ranked, ["model", "auc", "pr_auc", "threshold", "precision", "recall", "tp", "fp", "fn"])
+        ranked, ["model", "auc", "pr_auc", "threshold", "precision", "recall", "f1", "tp", "fp", "fn"])
     best_model = ranked.iloc[0].model
     ai_context["best_model_by_pr_auc"] = best_model
     if "gbt" not in str(best_model).lower() and "gradient" not in str(best_model).lower():
         quality.append(f"{best_model} beats GBT on PR-AUC, but the KPI cards at the top show GBT.")
+if not experiment.empty:
+    ai_context["sampling_ratio_experiment"] = assistant.records(
+        experiment, ["neg_per_fraud", "auc", "pr_auc", "precision", "recall", "tp", "fp", "fn"])
 if not alerts.empty:
     ai_context["stored_high_risk_transactions"] = {
         "note": f"Only the {len(alerts_all):,} test transactions with the highest scores are stored.",
