@@ -30,7 +30,8 @@ services:
 
   # ---------- Processing: Spark ----------
   spark-master:
-    image: apache/spark:3.5.1-python3
+    build: ./spark
+    image: bank-bi-spark:3.5.1
     container_name: spark-master
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
     environment:
@@ -42,7 +43,8 @@ services:
       - ./jobs:/opt/jobs
 
   spark-worker:
-    image: apache/spark:3.5.1-python3
+    build: ./spark
+    image: bank-bi-spark:3.5.1
     container_name: spark-worker
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
     environment:
@@ -71,6 +73,9 @@ services:
       - MONGO_URI=mongodb://mongo:27017
       - MONGO_DB=bank_bi
       - STREAMLIT_SERVER_RUN_ON_SAVE=true   # reload the page when a file is saved
+      # AI analyst (dashboard/assistant.py). The key is read from .env (never commit it)
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - ASSISTANT_MODEL=${ASSISTANT_MODEL:-claude-haiku-5-5}
     ports:
       - "8501:8501"
     volumes:

@@ -2,6 +2,8 @@
 # Runs all Spark jobs in order on the cluster.
 # Usage: ./scripts/run_pipeline.sh            (all steps)
 #        ./scripts/run_pipeline.sh 03_segmentation.py   (one step)
+# Executor memory 3g: the worker has 4g in total (docker-compose.yml).
+# The default (1g) is too little for the fraud job on the full dataset.
 set -euo pipefail
 
 PACKAGES="org.mongodb.spark:mongo-spark-connector_2.12:10.3.0"
@@ -15,5 +17,6 @@ for job in $JOBS; do
     --conf spark.jars.ivy=/tmp/.ivy \
     --py-files /opt/jobs/common.py \
     --driver-memory 2g \
+    --executor-memory 3g \
     "/opt/jobs/$job"
 done
