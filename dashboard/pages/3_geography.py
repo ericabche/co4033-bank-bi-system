@@ -109,8 +109,9 @@ def top_bar(df: pd.DataFrame, label_col: str, top_n: int) -> go.Figure:
 
 # ---------------------------------------------------------------- data
 st.title("Geography")
-st.caption("Where the card is used: US states, online and abroad, and which merchant "
-           "categories the money goes to. Refunds are left out.")
+st.caption("Where and how are our cards used? See the states, online and foreign use, "
+           "and the types of shops where the money is spent. Refunds are left out. "
+           "For: regional managers, partnerships and card product teams.")
 ai_slot = assistant.slot()   # filled at the end of the page, when all numbers are known
 
 # Stop if job 02 has not run yet (load() shows a warning)
@@ -158,6 +159,11 @@ c3.metric("Online", f"{share.get('Online', 0):.1%}",
 c4.metric("Abroad", f"{share.get('Abroad', 0):.2%}",
           help="Share of transactions at merchants outside the US.")
 st.caption("Years: " + ", ".join(str(y) for y in chosen_years))
+st.markdown(
+    f"**In short:** {share.get('US in-store', 0):.0%} of card payments are made in shops in the US, "
+    f"{share.get('Online', 0):.0%} online and {share.get('Abroad', 0):.1%} abroad. "
+    + (f"{top_state.state} is the biggest state with {top_state.n_transactions / n_total:.1%} "
+       "of all transactions." if not us.empty else ""))
 
 # ---------------------------------------------------------------- 2. map + top states
 st.subheader("US states")
@@ -210,7 +216,8 @@ else:
         st.markdown("**All categories**")
         st.dataframe(
             mcc.sort_values(column, ascending=False)[
-                ["category", "n_transactions", "total_amount", "avg_amount", "n_fraud", "fraud_rate"]],
+                ["category", "n_transactions", "total_amount", "avg_amount", "n_fraud", "fraud_rate"]]
+            .assign(fraud_rate=lambda d: d.fraud_rate * 100),   # shown as a percent
             hide_index=True, use_container_width=True, height=max(260, 26 * top_n + 60),
             column_config={
                 "category": "Category",
@@ -218,7 +225,7 @@ else:
                 "total_amount": st.column_config.NumberColumn("Total (USD)", format="$%.0f"),
                 "avg_amount": st.column_config.NumberColumn("Average (USD)", format="$%.2f"),
                 "n_fraud": st.column_config.NumberColumn("Fraud cases", format="%d"),
-                "fraud_rate": st.column_config.NumberColumn("Fraud rate", format="%.5f"),
+                "fraud_rate": st.column_config.NumberColumn("Fraud rate", format="%.3f%%"),
             })
 
 # ---------------------------------------------------------------- 4. outside the US
@@ -233,15 +240,16 @@ if not abroad.empty:
 st.subheader("All places")
 table = states.sort_values(column, ascending=False)[
     ["state", "type", "n_transactions", "total_amount", "n_fraud", "fraud_rate"]]
+table_view = table.assign(fraud_rate=table.fraud_rate * 100)   # shown as a percent
 st.dataframe(
-    table, hide_index=True, use_container_width=True, height=380,
+    table_view, hide_index=True, use_container_width=True, height=380,
     column_config={
         "state": "State / country",
         "type": "Type",
         "n_transactions": st.column_config.NumberColumn("Transactions", format="%d"),
         "total_amount": st.column_config.NumberColumn("Total (USD)", format="$%.0f"),
         "n_fraud": st.column_config.NumberColumn("Fraud cases", format="%d"),
-        "fraud_rate": st.column_config.NumberColumn("Fraud rate", format="%.5f"),
+        "fraud_rate": st.column_config.NumberColumn("Fraud rate", format="%.3f%%"),
     })
 st.download_button("Download CSV", table.to_csv(index=False),
                    file_name="geography_by_state.csv", mime="text/csv")

@@ -11,10 +11,10 @@ def _client():
 
 
 @st.cache_data(ttl=300)
-def load(collection: str, query: dict | None = None) -> pd.DataFrame:
+def load(collection: str, query: dict | None = None, warn: bool = True) -> pd.DataFrame:
     db = _client()[os.getenv("MONGO_DB", "bank_bi")]
     df = pd.DataFrame(list(db[collection].find(query or {}, {"_id": 0})))
-    if df.empty:
+    if df.empty and warn:
         st.warning(f"No data in '{collection}' yet. Run the Spark pipeline first.")
     return df
 

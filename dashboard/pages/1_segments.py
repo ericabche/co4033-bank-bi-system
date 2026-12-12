@@ -96,9 +96,9 @@ def log_ticks(values: pd.Series) -> dict:
 
 # ---------------------------------------------------------------- data
 st.title("Segments")
-st.caption("Customers grouped by how they use their cards. K-means puts customers with "
-           "similar behaviour in the same segment. Segment 0 spends the most in total, "
-           "the last segment the least. For: marketing and product teams.")
+st.caption("Who are our customers, and what should the bank do for each group? "
+           "Customers are grouped by how they use their cards. Group 0 spends the most in total, "
+           "the last group the least. For: marketing and product teams.")
 ai_slot = assistant.slot()   # filled at the end of the page, when all numbers are known
 
 # Stop if the job has not run yet (load() shows a warning)
@@ -139,17 +139,37 @@ users = users_all[users_all.name.isin(chosen or names) & (users_all.n_tx >= min_
 largest = profiles.loc[profiles.n_users.idxmax()]
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Customers", f"{len(users_all):,}")
-c2.metric("Segments (K)", f"{len(profiles)}")
-c3.metric("Largest segment", largest["name"],
+c2.metric("Customer groups", f"{len(profiles)}")
+c3.metric("Largest group", largest["name"],
           f"{largest.n_users / profiles.n_users.sum():.0%} of customers", delta_color="off")
-if not k_scores.empty and "chosen" in k_scores:
-    best = k_scores[k_scores.chosen].iloc[0]
-    c4.metric("Silhouette score", f"{best.silhouette:.3f}",
-              help="How well separated the segments are. From -1 to 1, higher is better. "
-                   "Above about 0.5 means clear groups, around 0.25–0.5 means the groups overlap.")
+c4.metric("Avg. spend per customer", f"${users_all.total_amount.mean():,.0f}",
+          help="Average total amount of all purchases per customer in the data.")
+
+# ---------------------------------------------------------------- 2b. what the bank can do
+# For business users: one card per segment with who they are and a suggested action.
+# The text is a suggestion to discuss, not a result of the analysis.
+SEGMENT_ACTIONS = {
+    "Heavy online users": ("{online:.0%} of their payments are online, far more than other customers.",
+                           "Offer safe online-payment features and watch online fraud closely."),
+    "Core in-store customers": ("The largest, steady group. They mostly pay in shops.",
+                                "Keep them: reward everyday shop purchases."),
+    "Short-history customers": ("Only about {days:.0f} active days in the data.",
+                                "Welcome and activation offers. Do not judge them yet: there is too little data."),
+}
+st.subheader("What the bank can do with each segment")
+action_cols = st.columns(len(profiles))
+for col, (_, seg) in zip(action_cols, profiles.iterrows()):
+    base = seg["name"].split("·", 1)[-1].strip()
+    who, action = SEGMENT_ACTIONS.get(base, ("", ""))
+    with col.container(border=True):
+        st.markdown(f"**{seg['name']}**")
+        st.caption(f"{int(seg.n_users):,} customers ({seg.n_users / profiles.n_users.sum():.0%})")
+        if who:
+            st.write(who.format(online=seg.online_share, days=seg.active_days))
+            st.markdown(f"**Action:** {action}")
 
 # ---------------------------------------------------------------- 2. segment profiles
-st.subheader("Segment profiles")
+st.subheader("How the groups differ")
 left, right = st.columns([1, 2])
 
 with left:
@@ -195,29 +215,6 @@ st.dataframe(
         "active_days": st.column_config.NumberColumn("Avg. active days", format="%.0f"),
     })
 
-# ---------------------------------------------------------------- 2b. what the bank can do
-# For business users: one card per segment with who they are and a suggested action.
-# The text is a suggestion to discuss, not a result of the analysis.
-SEGMENT_ACTIONS = {
-    "Heavy online users": ("{online:.0%} of their payments are online, far more than other customers.",
-                           "Offer safe online-payment features and watch online fraud closely."),
-    "Core in-store customers": ("The largest, steady group. They mostly pay in shops.",
-                                "Keep them: reward everyday shop purchases."),
-    "Short-history customers": ("Only about {days:.0f} active days in the data.",
-                                "Welcome and activation offers. Do not judge them yet: there is too little data."),
-}
-st.subheader("What the bank can do with the segments")
-action_cols = st.columns(len(profiles))
-for col, (_, seg) in zip(action_cols, profiles.iterrows()):
-    base = seg["name"].split("·", 1)[-1].strip()
-    who, action = SEGMENT_ACTIONS.get(base, ("", ""))
-    with col.container(border=True):
-        st.markdown(f"**{seg['name']}**")
-        st.caption(f"{int(seg.n_users):,} customers ({seg.n_users / profiles.n_users.sum():.0%})")
-        if who:
-            st.write(who.format(online=seg.online_share, days=seg.active_days))
-            st.markdown(f"**Action:** {action}")
-
 # ---------------------------------------------------------------- 3 + 4. scatter and choice of K
 left, right = st.columns([2, 1])
 
@@ -242,7 +239,7 @@ with left:
                    "Try Online share on the X axis to separate the two large segments.")
 
 with right:
-    st.subheader("Choice of K")
+    st.subheader("Choice of K (technical)")
     if k_scores.empty:
         st.info("No silhouette scores yet (collection `segment_k_scores`).")
     else:

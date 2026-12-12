@@ -81,8 +81,11 @@ def style(fig: go.Figure, height: int = 340) -> go.Figure:
 
 # ---------------------------------------------------------------- header
 st.title("Overview")
-st.caption("Card transaction activity, fraud and payment channels over time.")
+st.caption("How is card use developing, and where is the fraud risk? "
+           "Use this page to see the size of the business, the busy months and the safest payment channels. "
+           "For: managers.")
 ai_slot = assistant.slot()   # filled at the end of the page, when all numbers are known
+takeaway_slot = st.container()   # plain-language summary, filled at the end of the page
 
 # One row per year and month, made by jobs/02_descriptive.py.
 # If the collection is empty, load() shows a warning and we stop the page here.
@@ -133,8 +136,10 @@ c1.metric("Transactions", f"{selected['n']:,.0f}", delta("n"))
 c2.metric("Total volume (USD)", f"${selected['amount']:,.0f}", delta("amount"))
 c3.metric("Average amount (USD)", f"${selected['avg']:,.2f}", delta("avg"))
 # delta_color="inverse": for fraud, going down is good, so a decrease is shown in green
+one_in = f"About 1 in {1 / selected['fraud_rate']:,.0f} transactions is fraud. " if selected["fraud_rate"] else ""
 c4.metric("Fraud rate", f"{selected['fraud_rate']:.3%}", delta("fraud_rate"),
-          delta_color="inverse", help="Share of transactions labelled as fraud. Lower is better.")
+          delta_color="inverse",
+          help=one_in + "Share of transactions labelled as fraud. Lower is better.")
 
 # ---------------------------------------------------------------- trend
 st.subheader("Monthly trend")
@@ -223,6 +228,9 @@ if not channels_all.empty:
         else:
             st.caption(f"Online payments are **{1 / ratio:.1f}× less** likely to be fraud than chip payments"
                        f" ({online['Online']:.2%} vs {online['Chip']:.2%}).")
+        st.caption("What it means: the channel with the highest fraud rate is where the bank "
+                   "should look first, for example with extra checks or customer warnings. "
+                   "The Fraud page shows which transactions to check.")
 
 # ---------------------------------------------------------------- table + export
 # Folded section with the raw monthly numbers, so readers can check the charts
@@ -302,5 +310,33 @@ if not channels_all.empty:
     if fraud.n_fraud.min() < 30:
         quality.append("At least one channel has fewer than 30 fraud cases, so the fraud rate "
                        "per channel is uncertain.")
+
+# ---------------------------------------------------------------- key takeaways
+# A short summary in plain words for readers who do not want to read the charts.
+# Calculated from the same numbers as the page (no AI), so it always matches the cards.
+def money(value: float) -> str:
+    return f"\\${value:,.0f}"   # escaped dollar sign: Streamlit would read $...$ as a formula
+
+
+points = []
+if previous:
+    change = selected["n"] / previous["n"] - 1
+    trend_word = ("about the same as" if abs(change) < 0.02
+                  else f"{abs(change):.1%} {'higher' if change > 0 else 'lower'} than")
+    points.append(f"Card use is {trend_word} in the {n_months} months before: "
+                  f"{selected['n']:,.0f} transactions, {money(selected['amount'])} in total.")
+else:
+    points.append(f"{selected['n']:,.0f} transactions, {money(selected['amount'])} in total.")
+peak = monthly.loc[monthly.total_amount.idxmax()]
+points.append(f"The busiest month is {pd.Timestamp(year=int(peak.year), month=int(peak.month), day=1):%B %Y} "
+              f"with {money(peak.total_amount)}.")
+points.append(f"{selected['fraud_rate']:.2%} of the transactions are fraud.")
+if not channels_all.empty and len(fraud) > 1:
+    worst, safest = fraud.loc[fraud.fraud_rate.idxmax()], fraud.loc[fraud.fraud_rate.idxmin()]
+    points.append(f"{worst.channel} payments have the highest fraud rate ({worst.fraud_rate:.2%}) "
+                  f"and {safest.channel} payments the lowest ({safest.fraud_rate:.2%}).")
+with takeaway_slot:
+    st.info("**Key takeaways**\n\n" + "\n".join(f"- {point}" for point in points),
+            icon=":material/lightbulb:")
 
 assistant.render("overview", ai_context, ai_slot)
